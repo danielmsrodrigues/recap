@@ -800,13 +800,16 @@ fn cancelar_mata_o_processo_e_apaga_a_pasta() {
     assert_eq!(c.resultado.unwrap_err(), ErroClaude::Cancelado);
     assert!(t0.elapsed() < Duration::from_secs(10), "demorou {:?}", t0.elapsed());
     assert!(vazia(&base.0), "a pasta do pedido ficou");
-    // O processo morreu: o batimento pára.
-    let lido = || fs::read_to_string(&batimento).unwrap_or_default();
-    thread::sleep(Duration::from_millis(300));
-    let a = lido();
-    assert!(!a.is_empty(), "o falso nunca chegou a bater");
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(a, lido(), "o processo continua vivo depois de cancelar");
+    // O processo morreu: o batimento (um byte de 20 em 20 ms, acrescentado) pára de crescer. Espera-se por cada
+    // condição, sem depender de que a máquina esteja desocupada.
+    let tamanho = || fs::metadata(&batimento).map(|m| m.len()).unwrap_or(0);
+    assert!(esperar_ate(Duration::from_secs(10), || tamanho() > 0), "o falso nunca chegou a bater");
+    let parou = esperar_ate(Duration::from_secs(10), || {
+        let a = tamanho();
+        thread::sleep(Duration::from_millis(300));
+        a == tamanho()
+    });
+    assert!(parou, "o processo continua vivo depois de cancelar");
 }
 
 #[test]
@@ -1367,4 +1370,12 @@ fn cancelar_depois_de_o_stdout_fechar_e_o_processo_continuar() {
     assert_eq!(c.resultado.unwrap_err(), ErroClaude::Cancelado);
     assert!(t0.elapsed() < Duration::from_secs(4), "demorou {:?}", t0.elapsed());
     assert!(vazia(&base.0));
+}
+
+#[test]
+fn versao_nao_espera_por_um_descendente_que_segura_o_pipe() {
+    let t0 = Instant::now();
+    let cc = ClaudeCode::nova(PathBuf::from(FALSO)).com_ambiente(vec![os("RECAP_FALSO_NETO", "1")]);
+    assert_eq!(cc.versao().as_deref(), Some("9.9.9 (Claude Code falso)"));
+    assert!(t0.elapsed() < Duration::from_secs(5), "demorou {:?}", t0.elapsed());
 }

@@ -30,9 +30,9 @@ const INTERVALO: Duration = Duration::from_millis(50);
 const LIMITE_LINHA: usize = 64 * 1024 * 1024;
 /// Do stderr guarda-se o fim: é onde está a razão.
 const CAUDA_STDERR: usize = 64 * 1024;
-/// Depois da linha `result` o Claude Code sai logo; se não sair (nem fechar o stdout) em tanto tempo, mata-se.
 /// Depois de o processo sair, quanto se espera pelo fecho do stdout (se um descendente o segurar).
 const GRACA_DEPOIS_DE_SAIR: Duration = Duration::from_secs(2);
+/// Depois da linha `result` o Claude Code sai logo; se não sair (nem fechar o stdout) em tanto tempo, mata-se.
 const GRACA_DEPOIS_DO_RESULTADO: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
@@ -299,7 +299,8 @@ impl ClaudeCode {
             let n = if plataforma == Plataforma::Windows { n.to_ascii_uppercase() } else { n.into_owned() };
             // `CLAUDE_CODE_GIT_BASH_PATH` fica: é como o utilizador diz ao Claude Code onde está o Git Bash no Windows
             // (a mensagem de erro dele manda defini-la). Não é uma sessão nem uma chave.
-            if n == "CLAUDE_CODE_GIT_BASH_PATH" || (plataforma == Plataforma::Windows && n.eq_ignore_ascii_case("CLAUDE_CODE_GIT_BASH_PATH")) {
+            // (No Windows `n` já está em maiúsculas.)
+            if n == "CLAUDE_CODE_GIT_BASH_PATH" {
                 return false;
             }
             n.starts_with("CLAUDE") || n.starts_with("ANTHROPIC_")
@@ -354,20 +355,34 @@ impl ClaudeCode {
     pub fn versao(&self) -> Option<String> {
         let mut cmd = self.preparar(&[OsString::from("--version")]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut filho = cmd.spawn().ok()?;
-        let mut stdout = filho.stdout.take()?;
-        let leitor = thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = stdout.by_ref().take(64 * 1024).read_to_end(&mut b);
-            b
-        });
-        let mut guarda = Guarda::nova(filho);
+        // A guarda é a primeira coisa depois do arranque: qualquer saída daqui para a frente mata o processo.
+        let mut guarda = Guarda::nova(cmd.spawn().ok()?);
+        let mut stdout = guarda.filho.as_mut()?.stdout.take()?;
+        let lido: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let lido_fio = lido.clone();
+        let leitor = thread::Builder::new()
+            .name("recap-claude-versao".into())
+            .spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stdout.read(&mut buf) {
+                    let mut l = lido_fio.lock().unwrap();
+                    if n == 0 || l.len() >= 64 * 1024 {
+                        return;
+                    }
+                    l.extend_from_slice(&buf[..n]);
+                }
+            })
+            .ok()?;
         if !matches!(guarda.esperar_saida(Duration::from_secs(10), &AtomicBool::new(false)), Saida::Saiu(_)) {
             return None;
         }
-        // O Job Object já foi fechado: nada que o claude tenha lançado segura o pipe.
-        let b = leitor.join().ok()?;
-        let t = String::from_utf8_lossy(&b).trim().to_string();
+        // O processo saiu (e, no Windows, o Job Object já matou o que ele lançou). Sem Job Object um descendente
+        // podia segurar o pipe: dá-se um momento ao fim da leitura e abandona-se a thread, como o stderr em `gerar`.
+        let limite = Instant::now() + Duration::from_millis(500);
+        while !leitor.is_finished() && Instant::now() < limite {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let t = String::from_utf8_lossy(&lido.lock().unwrap()).trim().to_string();
         (!t.is_empty()).then_some(t)
     }
 

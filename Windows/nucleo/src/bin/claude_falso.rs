@@ -8,7 +8,7 @@
 //! - `sem_result` (stderr e código 1), `sem_result_calado` (código 0), `morre_a_meio`, `arranque_falha`
 //! - `nao_le_entrada` (nunca lê o stdin), `neto` (lança um processo que herda os pipes e sai logo, sem resultado),
 //!   `fecha_stdout` (responde, fecha o stdout e fica vivo; só em Unix)
-//! - `lento` (fica à espera 60 s a meio da resposta), `batimento=<ficheiro>` (escreve um contador de 20 em 20 ms)
+//! - `lento` (fica à espera 60 s a meio da resposta), `batimento=<ficheiro>` (acrescenta um byte de 20 em 20 ms)
 
 use serde_json::{json, Value};
 use std::fs;
@@ -42,6 +42,10 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--version") {
+        if std::env::var_os("RECAP_FALSO_NETO").is_some() {
+            // Um descendente que herda o stdout e fica a segurá-lo depois de o pai sair.
+            let _ = std::process::Command::new(std::env::current_exe().unwrap()).arg("--neto").spawn();
+        }
         println!("9.9.9 (Claude Code falso)");
         return;
     }
@@ -52,11 +56,17 @@ fn main() {
     let valor = |p: &str| palavras.iter().find_map(|t| t.strip_prefix(p).and_then(|r| r.strip_prefix('='))).map(str::to_string);
 
     if let Some(f) = valor("batimento") {
-        thread::spawn(move || {
-            for i in 0u64.. {
-                let _ = fs::write(&f, i.to_string());
-                thread::sleep(Duration::from_millis(20));
+        // Um byte acrescentado de cada vez (nunca se trunca o ficheiro: um processo morto a meio de uma escrita
+        // não o pode deixar vazio nem a meio), e o primeiro já aqui, antes de qualquer resposta.
+        let bater = move || {
+            if let Ok(mut h) = fs::OpenOptions::new().create(true).append(true).open(&f) {
+                let _ = h.write_all(b".");
             }
+        };
+        bater();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(20));
+            bater();
         });
     }
     if tem("arranque_falha") {
