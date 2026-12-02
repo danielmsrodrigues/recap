@@ -87,6 +87,7 @@ pub struct ServicosFingidos {
     pub audios: Mutex<HashMap<String, Result<(f64, f64), ErroAudio>>>,
     pub audios_abertos: Mutex<Vec<String>>,
     pub modelo: Mutex<ModeloWhisper>,
+    pub opcoes: Mutex<OpcoesGeracao>,
     pub descarga: Mutex<Option<ErroDescarga>>,
     /// Porque é que o motor abre no processador (`None` = há placa gráfica).
     pub sem_gpu: Mutex<Option<String>>,
@@ -105,6 +106,7 @@ impl ServicosFingidos {
             audios: Mutex::default(),
             audios_abertos: Mutex::default(),
             modelo: Mutex::new(ModeloWhisper::TurboQ5),
+            opcoes: Mutex::default(),
             descarga: Mutex::default(),
             sem_gpu: Mutex::default(),
             relogio: AtomicU64::new(0),
@@ -240,7 +242,7 @@ impl Servicos for ServicosFingidos {
         }
     }
     fn opcoes_geracao(&self) -> OpcoesGeracao {
-        OpcoesGeracao::default()
+        self.opcoes.lock().unwrap().clone()
     }
     fn paginas_pdf(&self) -> &dyn PaginasPdf {
         self

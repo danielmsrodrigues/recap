@@ -260,7 +260,7 @@ impl Interior {
                 t.parar_etapas();
             }
             Err(Erro::Cancelado) => t.falhar("O trabalho parou a meio. Tenta de novo.".to_string()),
-            Err(Erro::Falha(m)) => t.falhar(m),
+            Err(Erro::Falha(m) | Erro::FicaramOsDoMac(m)) => t.falhar(m),
             Err(Erro::SemClaude(m)) => {
                 e.pausa = Some(format!("{m} Os apontamentos das outras aulas esperam até tentares de novo; as transcrições continuam."));
                 t.falhar(m);
@@ -320,7 +320,10 @@ impl Fila {
                     novo.por_gravar = Some(p);
                     novo.avisos_transcricao = std::mem::take(&mut antigo.avisos_transcricao);
                 }
-                novo.por_guardar = antigo.por_guardar.take().or(novo.por_guardar);
+                // Os apontamentos de um cancelado não: quem pede outra vez quer uns novos.
+                if antigo.estado != EstadoJob::Cancelado {
+                    novo.por_guardar = antigo.por_guardar.take().or(novo.por_guardar);
+                }
             }
             e.jobs.retain(|t| !da_aula(t));
             // Com a fila parada, é alguém a pedir agora: volta-se a tentar o Claude em vez de esperar por uma falha antiga.

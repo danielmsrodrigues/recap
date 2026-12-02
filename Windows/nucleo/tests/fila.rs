@@ -822,6 +822,49 @@ fn se_a_app_morreu_entre_os_apontamentos_e_o_aula_json_a_copia_dos_antigos_fica(
     }
 }
 
+/// Uma geração interrompida que não chegou a trocar nada esquece-se logo: se o trabalho ficar à espera do Claude e o
+/// utilizador editar os apontamentos, não se podem tomar essas edições pela geração.
+#[test]
+fn editar_os_apontamentos_de_um_trabalho_em_pausa_nao_conta_como_gerado() {
+    let c = Caso::novo();
+    let (a, b) = (c.aula(1), c.aula(2));
+    [&a, &b].into_iter().for_each(|x| escrever_transcricao(x));
+    escrever(&b.join("apontamentos.md"), "antigos");
+    c.s.claude.responder(Err(ErroClaude::RespostaVazia));
+    c.s.claude.responder(resposta(NOTAS));
+    let (ficheiro, copia) = (c.ficheiro(), c.pasta.caminho("morreu.json"));
+    let destino = copia.clone();
+    let portao = Arc::new(Portao::default());
+    let p = portao.clone();
+    c.s.claude.a_meio(move |_, cancelado| {
+        let texto = fs::read_to_string(&ficheiro).unwrap();
+        if texto.contains("falhou") {
+            // A aula 1 já falhou e é a 2 que está a meio: a app morre aqui. Ao voltar, a 1 corre primeiro.
+            fs::write(&destino, texto.replace("\"falhou\"", "\"emEspera\"")).unwrap();
+            p.passar(cancelado);
+        }
+    });
+    let f = c.fila();
+    esperar(&f, f.juntar(Job::so_apontamentos(a, "Aula 1")), EstadoJob::Falhou);
+    f.juntar(Job::so_apontamentos(b.clone(), "Aula 2"));
+    portao.esperar_chegada();
+    drop(f);
+
+    c.s.claude.a_meio(|_, _| ());
+    c.s.claude.notas.lock().unwrap().clear();
+    c.s.claude.responder(Err(ErroClaude::SemSessao("x".into())));
+    let f = c.fila_em(&copia);
+    f.recuperar();
+    let id = f.estado()[1].id;
+    esperar(&f, id, EstadoJob::Pausado);
+    fs::write(b.join("apontamentos.md"), "antigos, editados").unwrap();
+    c.s.claude.responder(resposta(NOTAS));
+    f.repetir(id);
+    assert!(esperar(&f, id, EstadoJob::Concluido).avisos.is_empty());
+    assert!(fs::read_to_string(b.join("apontamentos.md")).unwrap().starts_with("# Aula 2 · Derivadas"));
+    assert_eq!(fs::read_to_string(b.join("apontamentos.anterior.md")).unwrap(), "antigos, editados");
+}
+
 // ---------------------------------------------------------------------------
 // Trabalho feito que não se conseguiu guardar
 // ---------------------------------------------------------------------------
@@ -864,7 +907,9 @@ fn os_apontamentos_feitos_que_nao_se_guardaram_nao_se_voltam_a_pagar() {
         assert!(fs::read_to_string(aula.join("apontamentos.md")).unwrap().starts_with("# Aula 1 · Derivadas"));
         assert_eq!(fs::read_to_string(aula.join("apontamentos.anterior.md")).unwrap(), "antigos");
         assert_eq!(meta(&aula).geracoes.len(), 1);
-        assert_eq!(v.avisos.len(), 1, "o aviso da resposta cortada continua lá: {:?}", v.avisos);
+        assert_eq!(v.avisos.len(), 2, "{:?}", v.avisos);
+        assert!(v.avisos[0].contains("ficaram incompletos"), "o aviso da resposta cortada continua lá");
+        assert_eq!(v.avisos[1], "Guardaram-se os apontamentos que já estavam feitos.");
     }
 }
 
@@ -913,6 +958,101 @@ fn a_transcricao_por_gravar_resiste_a_falhas_ao_video_em_falta_e_a_um_pedido_nov
     esperar(&f, novo, EstadoJob::Concluido);
     assert_eq!(transcricao(&aula).segmentos[0].texto, "Horas de trabalho.");
     assert_eq!(c.s.contas.pedidos.lock().unwrap().len(), 1);
+}
+
+/// Com o disco cheio, o remédio é mudar o vídeo de sítio: é o mesmo, e não se transcreve outra vez.
+#[test]
+fn a_transcricao_por_gravar_serve_para_o_video_mudado_de_sitio() {
+    // (o original sai de lá, o que há no sítio novo, pedidos ao motor no fim)
+    for (sai, conteudo, pedidos) in [(true, "vídeo", 1), (true, "outro vídeo", 2), (false, "vídeo", 2)] {
+        let c = Caso::novo();
+        let aula = c.aula(1);
+        escrever(&aula.join("transcricao.txt/ocupado"), "não deixa gravar");
+        let f = c.fila();
+        let id = f.juntar(job(&aula, false));
+        esperar(&f, id, EstadoJob::Falhou);
+        fs::remove_dir_all(aula.join("transcricao.txt")).unwrap();
+        let novo = c.pasta.caminho("Vídeos/aula.mp4");
+        escrever(&novo, conteudo);
+        if sai {
+            fs::remove_file(c.pasta.caminho("v1.mp4")).unwrap();
+        }
+        nucleo::biblioteca::alterar_aula(&aula, |m| m.video.as_mut().unwrap().caminho = novo.to_string_lossy().into_owned()).unwrap();
+        f.repetir(id);
+        esperar(&f, id, EstadoJob::Concluido);
+        assert_eq!(c.s.contas.pedidos.lock().unwrap().len(), pedidos, "{sai} {conteudo}");
+    }
+}
+
+/// Se entretanto a aula ganhou outra transcrição, a que estava por gravar já não volta.
+#[test]
+fn a_transcricao_por_gravar_esquece_se_quando_ha_outra() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever(&aula.join("transcricao.txt/ocupado"), "não deixa gravar");
+    let f = c.fila();
+    let id = f.juntar(job(&aula, false));
+    esperar(&f, id, EstadoJob::Falhou);
+    fs::remove_dir_all(aula.join("transcricao.txt")).unwrap();
+    escrever_transcricao(&aula);
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    // Apagar a transcrição é pedir que se refaça.
+    fs::remove_file(aula.join("transcricao.json")).unwrap();
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.contas.pedidos.lock().unwrap().len(), 2);
+}
+
+/// Uma aula com apontamentos feitos que não se conseguiram guardar, e já com o que o impedia resolvido.
+fn com_apontamentos_por_guardar(c: &Caso) -> (Fila, Uuid, PathBuf) {
+    let aula = c.aula(1);
+    escrever_transcricao(&aula);
+    escrever(&aula.join("apontamentos.md"), "antigos");
+    escrever(&aula.join("apontamentos.anterior.md/ocupado"), "não deixa guardar a cópia");
+    c.s.claude.responder(resposta(NOTAS));
+    let f = c.fila();
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    esperar(&f, id, EstadoJob::Falhou);
+    fs::remove_dir_all(aula.join("apontamentos.anterior.md")).unwrap();
+    (f, id, aula)
+}
+
+/// Mudar o modelo, o esforço ou a língua e pedir outra vez é querer outros apontamentos.
+#[test]
+fn apontamentos_por_guardar_feitos_com_outras_escolhas_nao_servem() {
+    let modelo = |c: &Caso| c.s.opcoes.lock().unwrap().modelo = "claude-opus-5-5".into();
+    let esforco = |c: &Caso| c.s.opcoes.lock().unwrap().esforco = nucleo::Esforco::Max;
+    let lingua = |c: &Caso| escrever(&c.pasta.caminho("Aulas/_recap/definicoes.json"), r#"{"linguaApontamentos":"en"}"#);
+    let nada = |_: &Caso| ();
+    let casos: [(&str, &dyn Fn(&Caso), usize); 4] = [("modelo", &modelo, 2), ("esforço", &esforco, 2), ("língua", &lingua, 2), ("nada", &nada, 1)];
+    for (o_que, mudar, pedidos) in casos {
+        let c = Caso::novo();
+        let (f, id, _) = com_apontamentos_por_guardar(&c);
+        mudar(&c);
+        c.s.claude.responder(resposta("# novas\n\nX"));
+        f.repetir(id);
+        let v = esperar(&f, id, EstadoJob::Concluido);
+        assert_eq!(c.s.claude.pedidos_de_notas(), pedidos, "{o_que}");
+        assert_eq!(v.avisos.len(), 2 - pedidos, "{o_que}: {:?}", v.avisos);
+    }
+}
+
+/// Quem cancela e pede de novo quer uma geração nova, e não a que deitou fora.
+#[test]
+fn os_apontamentos_por_guardar_de_um_cancelado_nao_passam_para_o_pedido_novo() {
+    let c = Caso::novo();
+    let (f, id, aula) = com_apontamentos_por_guardar(&c);
+    let portao = c.s.prender_o_motor();
+    f.juntar(job(&c.aula(2), false));
+    portao.esperar_chegada();
+    f.repetir(id);
+    f.cancelar(id);
+    c.s.claude.responder(resposta("# novas\n\nX"));
+    let novo = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    portao.abrir();
+    esperar(&f, novo, EstadoJob::Concluido);
+    assert!(fs::read_to_string(aula.join("apontamentos.md")).unwrap().starts_with("# Aula 1 · Novas"));
 }
 
 /// Com outra língua, ou outro vídeo, a transcrição por gravar já não é a que se quer.
@@ -983,7 +1123,8 @@ fn apontamentos_com_guia_que_chegam_do_mac_entretanto_nao_se_trocam() {
     let f = c.fila();
     let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
     let erro = esperar(&f, id, EstadoJob::Falhou).erro.unwrap();
-    assert!(erro.contains("chegaram do Mac") && erro.contains("não se perderam"), "{erro}");
+    assert!(erro.contains("chegaram do Mac") && erro.contains("Ficaram os do Mac"), "{erro}");
+    assert!(!erro.contains("Tentar de novo"), "repetir não trocava os do Mac: {erro}");
     assert_eq!(fs::read_to_string(aula.join("apontamentos.md")).unwrap(), "do Mac, com o guia");
     assert!(!aula.join("apontamentos.anterior.md").exists());
     // Tirados os do Mac, repetir guarda os daqui sem os voltar a pagar.

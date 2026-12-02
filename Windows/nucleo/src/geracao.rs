@@ -123,7 +123,7 @@ impl fmt::Display for ErroGeracao {
             ErroGeracao::GuiaDoMac => f.write_str(PodeGerar::NaoTemGuiaDoMac.mensagem().unwrap_or_default()),
             ErroGeracao::GuiaDoMacEntretanto => write!(
                 f,
-                "Entretanto chegaram do Mac apontamentos que usam o guia de estudo: ficaram esses, para não perderes as citações do guia."
+                "Entretanto chegaram do Mac apontamentos que usam o guia de estudo. Ficaram os do Mac, para não perderes as citações do guia."
             ),
             ErroGeracao::SemTranscricao => write!(f, "Esta aula ainda não tem transcrição."),
             ErroGeracao::Claude(e) => e.fmt(f),
@@ -176,13 +176,15 @@ pub struct ApontamentosFeitos {
     geracao: Geracao,
     capturas: Vec<Slide>,
     lingua: LinguaApontamentos,
-    /// Quando se fez a transcrição de que saíram: se a aula tiver outra, já não servem.
+    opcoes: OpcoesGeracao,
+    /// Quando se fez a transcrição de que saíram.
     transcricao_de: DateTime<Utc>,
 }
 
 impl ApontamentosFeitos {
-    pub fn sao_de(&self, t: &Transcricao) -> bool {
-        self.transcricao_de == t.criada_em
+    /// São o que se faria agora: da mesma transcrição, com o mesmo modelo, o mesmo esforço e na mesma língua.
+    pub fn servem(&self, t: &Transcricao, opcoes: &OpcoesGeracao, lingua: LinguaApontamentos) -> bool {
+        self.transcricao_de == t.criada_em && self.opcoes.modelo == opcoes.modelo && self.opcoes.esforco == opcoes.esforco && self.lingua == lingua
     }
 }
 
@@ -281,7 +283,7 @@ pub fn fazer_apontamentos(
             formatar_inteiro(i64::from(MAX_TOKENS))
         )));
     }
-    Ok(ApontamentosFeitos { notas, sobre, geracao, capturas, lingua, transcricao_de })
+    Ok(ApontamentosFeitos { notas, sobre, geracao, capturas, lingua, opcoes: opcoes.clone(), transcricao_de })
 }
 
 /// Põe os apontamentos feitos na pasta da aula: os slides, o título com o número e os ficheiros. Só escreve se os atuais

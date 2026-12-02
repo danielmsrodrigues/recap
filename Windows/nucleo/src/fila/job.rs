@@ -121,6 +121,8 @@ struct EstadoEtapa {
 #[derive(Debug, Clone)]
 pub(super) struct PorGravar {
     pub video: PathBuf,
+    /// Os bytes do vídeo, para o reconhecer se o mudarem de sítio.
+    pub tamanho: u64,
     pub transcricao: Transcricao,
     pub detalhe: String,
 }

@@ -6,7 +6,7 @@ use super::job::{EstadoJob, Etapa, Inicio, Job, PorGravar, PorGuardar, Trabalho}
 use super::Interior;
 use crate::aula::{self, ErroAula};
 use crate::claude::ErroClaude;
-use crate::disco::{falta, ErroDisco};
+use crate::disco::{falta, tamanho, ErroDisco};
 use crate::biblioteca::mesmo_caminho;
 use crate::geracao::{fazer_apontamentos, guardar_apontamentos, ErroGeracao, Progresso};
 use crate::modelos::{formatar_duracao, Segmento, Transcricao};
@@ -39,6 +39,8 @@ pub(super) enum Erro {
     /// O Claude falhou de uma maneira que os pedidos seguintes também falhavam.
     SemClaude(String),
     Falha(String),
+    /// Não se trocaram os apontamentos do Mac: repetir dava no mesmo, e não se promete outra coisa.
+    FicaramOsDoMac(String),
 }
 
 impl From<ErroAula> for Erro {
@@ -62,6 +64,7 @@ impl From<ErroGeracao> for Erro {
         match e {
             ErroGeracao::Cancelado => Erro::Cancelado,
             ErroGeracao::Claude(e) => e.into(),
+            e @ ErroGeracao::GuiaDoMacEntretanto => Erro::FicaramOsDoMac(e.to_string()),
             e => Erro::Falha(e.to_string()),
         }
     }
@@ -121,11 +124,17 @@ impl Corrida<'_> {
     }
 
     /// O trabalho esteja como estiver, ou o que tomou o lugar dele na mesma aula: para o que já se fez e falta pôr no disco.
+    /// (Os apontamentos por guardar são só do próprio trabalho: ver `do_proprio`.)
     fn no_trabalho<T: Default>(&self, f: impl FnOnce(&mut Trabalho) -> T) -> T {
         let mut e = self.interior.estado();
         let i = e.jobs.iter().position(|t| t.id == self.id);
         let i = i.or_else(|| e.jobs.iter().position(|t| mesmo_caminho(&t.job.pasta_aula, &self.job.pasta_aula)));
         i.map(|i| f(&mut e.jobs[i])).unwrap_or_default()
+    }
+
+    /// O mesmo, mas nunca o trabalho que lhe tomou o lugar.
+    fn do_proprio<T: Default>(&self, f: impl FnOnce(&mut Trabalho) -> T) -> T {
+        self.interior.estado().jobs.iter_mut().find(|t| t.id == self.id).map(f).unwrap_or_default()
     }
 
     fn verificar(&self) -> Result<(), Erro> {
@@ -149,7 +158,7 @@ impl Corrida<'_> {
         }
         self.verificar()?;
         self.gerar(pasta).map_err(|e| match e {
-            Erro::Falha(m) if self.no_trabalho(|t| t.por_guardar.is_some()) => Erro::Falha(format!(
+            Erro::Falha(m) if self.do_proprio(|t| t.por_guardar.is_some()) => Erro::Falha(format!(
                 "{m} Os apontamentos novos não se perderam: enquanto este trabalho estiver na fila e o Recap aberto, \"Tentar de novo\" só os volta a guardar."
             )),
             e => e,
@@ -178,9 +187,12 @@ impl Corrida<'_> {
         let video = candidatos.iter().find(|v| !falta(v)).cloned();
 
         // Uma transcrição já feita que só falta gravar serve se a língua é a mesma e não se escolheu outro vídeo. O dela
-        // pode já lá não estar: não faz falta.
+        // pode já lá não estar (não faz falta), ou ter mudado de sítio: com o disco cheio, é o que se faz.
         let serve = |p: &PorGravar| {
-            let mesmo_video = video.as_ref().map_or_else(|| candidatos.contains(&p.video), |v| *v == p.video);
+            let mesmo_video = match &video {
+                None => candidatos.iter().any(|v| mesmo_caminho(v, &p.video)),
+                Some(v) => mesmo_caminho(v, &p.video) || (falta(&p.video) && p.tamanho > 0 && tamanho(v) == p.tamanho),
+            };
             p.transcricao.idioma == idioma.codigo() && (mesmo_video || self.job.so_apontamentos)
         };
         self.mudar(|t| t.iniciar(Etapa::Audio, None, None));
@@ -198,10 +210,6 @@ impl Corrida<'_> {
         self.verificar()?;
         // Enquanto se transcrevia pode ter chegado outra (do Mac, pela nuvem): fica essa.
         if let Some(chegou) = aula::ler_transcricao(pasta)? {
-            self.no_trabalho(|t| {
-                t.por_gravar = None;
-                t.avisos_transcricao.clear();
-            });
             self.reutilizar(pasta, &chegou);
             return Ok(());
         }
@@ -224,8 +232,14 @@ impl Corrida<'_> {
         Ok(())
     }
 
-    /// A transcrição que está na pasta serve: só se completa o que lhe falte à volta.
+    /// A transcrição que está na pasta serve: só se completa o que lhe falte à volta. Uma nossa por gravar já não faz
+    /// falta (nem o que se avisou dela).
     fn reutilizar(&self, pasta: &Path, existente: &Transcricao) {
+        self.no_trabalho(|t| {
+            if t.por_gravar.take().is_some() {
+                t.avisos_transcricao.clear();
+            }
+        });
         let completa = aula::completar_transcricao(pasta, existente);
         self.registar(|t| {
             t.saltar(Etapa::Audio, Some("Transcrição já existente"));
@@ -240,6 +254,7 @@ impl Corrida<'_> {
     fn transcrever(&self, video: &Path, idioma: IdiomaAula, glossario: &str, motor: &mut Option<MotorAberto>) -> Result<PorGravar, Erro> {
         let servicos = &self.interior.servicos;
         self.mudar(|t| t.avisos_transcricao.clear());
+        let tamanho = tamanho(video);
         let mut fonte = servicos.abrir_audio(video).map_err(|e| Erro::Falha(e.to_string()))?;
         let declarada = fonte.duracao();
         let detalhe = if declarada > 0.0 { format!("{} de áudio", formatar_duracao(declarada)) } else { "Áudio encontrado".to_string() };
@@ -299,7 +314,7 @@ impl Corrida<'_> {
             segmentos: limpos.collect(),
             extra: Default::default(),
         };
-        Ok(PorGravar { video: video.to_path_buf(), detalhe: format!("{} segmentos em {demorou}", transcricao.segmentos.len()), transcricao })
+        Ok(PorGravar { video: video.to_path_buf(), tamanho, detalhe: format!("{} segmentos em {demorou}", transcricao.segmentos.len()), transcricao })
     }
 
     /// Descarrega o modelo, se faltar, e abre o motor com ele.
@@ -340,7 +355,9 @@ impl Corrida<'_> {
         // Uma geração que a app deixou a meio pode já ter trocado os apontamentos.
         let interrompida = self.no_trabalho(|t| t.a_gerar_desde.clone());
         match interrompida.map_or(JaGerou::Nao, |antes| antes.ja_gerou(&inicio)) {
-            JaGerou::Nao => {}
+            // O que interrompeu não chegou a trocar nada. Esquece-se já: se isto ficar à espera do Claude, o que o
+            // utilizador editar entretanto não é uma geração.
+            JaGerou::Nao => self.registar(|t| t.a_gerar_desde = None),
             ja => {
                 self.registar(|t| {
                     t.a_gerar_desde = None;
@@ -353,10 +370,16 @@ impl Corrida<'_> {
             }
         }
         let transcricao = aula::ler_transcricao(pasta)?.ok_or(ErroGeracao::SemTranscricao)?;
-        let por_guardar = self.no_trabalho(|t| {
-            t.por_guardar = t.por_guardar.take().filter(|p| p.feitos.sao_de(&transcricao));
-            t.por_guardar.clone()
-        });
+        // Os já feitos só servem se forem os que se fariam agora.
+        let mut por_guardar = self.do_proprio(|t| t.por_guardar.clone());
+        if let Some(p) = &por_guardar {
+            let servicos = &self.interior.servicos;
+            let lingua = aula::abrir(&servicos.biblioteca(), pasta)?.lingua();
+            if !p.feitos.servem(&transcricao, &servicos.opcoes_geracao(), lingua) {
+                self.do_proprio(|t| t.por_guardar = None);
+                por_guardar = None;
+            }
+        }
         // Guardar o que já está feito não precisa do Claude.
         if por_guardar.is_none() && self.interior.estado().pausa.is_some() {
             return Ok(Fim::Pausado);
@@ -388,6 +411,7 @@ impl Corrida<'_> {
             Progresso::Aviso(a) => self.mudar(|t| t.avisos_apontamentos.push(a)),
         };
         let biblioteca = servicos.biblioteca();
+        let ja_estavam_feitos = por_guardar.is_some();
         let feitos = match por_guardar {
             Some(p) => {
                 self.mudar(|t| t.avisos_apontamentos = p.avisos);
@@ -397,12 +421,15 @@ impl Corrida<'_> {
                 let claude = servicos.claude()?;
                 let opcoes = servicos.opcoes_geracao();
                 let feitos = fazer_apontamentos(pasta, &biblioteca, claude.as_ref(), servicos.paginas_pdf(), &opcoes, &aviso, &self.cancelado)?;
-                self.no_trabalho(|t| t.por_guardar = Some(PorGuardar { feitos: feitos.clone(), avisos: t.avisos_apontamentos.clone() }));
+                self.do_proprio(|t| t.por_guardar = Some(PorGuardar { feitos: feitos.clone(), avisos: t.avisos_apontamentos.clone() }));
                 feitos
             }
         };
         let g = guardar_apontamentos(pasta, &biblioteca, servicos.paginas_pdf(), &feitos, &aviso, &self.cancelado)?;
-        self.no_trabalho(|t| t.por_guardar = None);
+        self.do_proprio(|t| t.por_guardar = None);
+        if ja_estavam_feitos {
+            self.registar(|t| t.avisos_apontamentos.push("Guardaram-se os apontamentos que já estavam feitos.".to_string()));
+        }
         let mut resumo = g.resumo();
         if g.modelo_servido != g.modelo_pedido {
             resumo.push_str(&format!(" · servido por {} (fallback)", g.modelo_servido));

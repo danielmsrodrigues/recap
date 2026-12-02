@@ -350,6 +350,11 @@ pub fn e_ficheiro(caminho: &Path) -> bool {
     fs::metadata(caminho_fs(caminho)).map(|m| m.is_file()).unwrap_or(false)
 }
 
+/// Os bytes de um ficheiro; 0 se não se conseguir ver.
+pub fn tamanho(caminho: &Path) -> u64 {
+    assinatura(caminho).map_or(0, |(_, n)| n)
+}
+
 /// Cria a pasta e as que faltarem à volta.
 pub fn criar_pastas(caminho: &Path) -> Result<(), ErroDisco> {
     fs::create_dir_all(caminho_fs(caminho)).map_err(|e| ErroDisco::Escrita(e.to_string()))
