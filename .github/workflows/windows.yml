@@ -1,0 +1,47 @@
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["win-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  instalador:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: Windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Windows/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: Windows
+      - run: npm ci
+      - run: npm test
+      - run: cargo test -p nucleo
+      - run: npx tauri build --bundles nsis
+      - name: Verificar o tamanho do instalador
+        shell: bash
+        run: |
+          limite=$((15 * 1048576))
+          ficheiros=(target/release/bundle/nsis/*.exe)
+          [ -e "${ficheiros[0]}" ] || { echo "Instalador não encontrado"; exit 1; }
+          for f in "${ficheiros[@]}"; do
+            tamanho=$(wc -c < "$f")
+            echo "$f: $tamanho bytes (limite $limite)"
+            [ "$tamanho" -le "$limite" ] || { echo "Instalador acima de 15 MB"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recap-windows-instalador
+          path: Windows/target/release/bundle/nsis/*.exe
+          if-no-files-found: error

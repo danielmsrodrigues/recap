@@ -1,0 +1,24 @@
+{
+  "name": "recap-windows",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "partilhados": "node scripts/partilhados.mjs",
+    "predev": "npm run partilhados",
+    "dev": "vite",
+    "prebuild": "npm run partilhados",
+    "build": "tsc --noEmit && vite build",
+    "pretest": "npm run partilhados",
+    "test": "vitest run",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.12.3",
+    "@tauri-apps/cli": "2.12.2",
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2",
+    "vite": "8.3.4",
+    "vitest": "5.0.4"
+  }
+}

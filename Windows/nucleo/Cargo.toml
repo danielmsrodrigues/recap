@@ -1,0 +1,5 @@
+[package]
+name = "nucleo"
+version = "0.1.0"
+description = "Recap: lógica da app sem dependências de Tauri nem do Windows"
+edition = "2021"

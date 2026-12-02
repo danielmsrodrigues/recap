@@ -1,0 +1,7 @@
+node_modules
+dist
+target
+src-tauri/gen
+# Copiados de Web/ e do Recap para Mac por scripts/partilhados.mjs
+public/web
+nucleo/gerado
