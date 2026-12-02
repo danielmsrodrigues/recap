@@ -274,7 +274,7 @@ pub fn ler_linha<R: BufRead>(r: &mut R, limite: usize) -> io::Result<Option<Stri
 
 /// Como `ler_linha`, mas o que passa de `limite` bytes deita-se fora em vez de dar erro: serve para
 /// drenar o stderr do motor, que não pode nunca parar de ser lido.
-fn ler_linha_truncada<R: BufRead>(r: &mut R, limite: usize) -> io::Result<Option<String>> {
+pub(crate) fn ler_linha_truncada<R: BufRead>(r: &mut R, limite: usize) -> io::Result<Option<String>> {
     let mut buf = Vec::new();
     let mut leu_algo = false;
     loop {
@@ -421,7 +421,7 @@ pub fn servir<R: Reconhecedor, E: BufRead, S: Write>(
 const PREFIXO_PASTA: &str = "recap-motor-";
 
 /// Pasta só da app onde o áudio espera pelo motor. Apaga-se (com tudo o que tiver) ao largar.
-struct PastaTemp {
+pub(crate) struct PastaTemp {
     caminho: PathBuf,
 }
 
@@ -434,7 +434,7 @@ impl PastaTemp {
         Ok(PastaTemp { caminho })
     }
 
-    fn criar(caminho: &Path) -> io::Result<()> {
+    pub(crate) fn criar(caminho: &Path) -> io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -454,7 +454,7 @@ impl Drop for PastaTemp {
     }
 }
 
-fn apagar_pasta(caminho: &Path) {
+pub(crate) fn apagar_pasta(caminho: &Path) {
     // No Windows um ficheiro ainda aberto pelo processo que acabou de morrer (ou que não morre) não se apaga:
     // depois de umas tentativas rápidas a limpeza continua em segundo plano, durante uma hora.
     let c = caminho.to_path_buf();
@@ -538,7 +538,7 @@ pub fn encerrar_com_limite<P: ProcessoFilho>(mut p: P, limite: Duration) -> Ence
 }
 
 /// Quanto se espera por um processo a morrer antes de o largar a uma thread de recolha.
-const ESPERA_MORTE: Duration = Duration::from_millis(1500);
+pub(crate) const ESPERA_MORTE: Duration = Duration::from_millis(1500);
 
 fn operacao_feita(r: io::Result<()>) -> bool {
     match r {
@@ -574,11 +574,16 @@ where
 /// Apaga as pastas de áudio que uma execução anterior (morta à força) deixou para trás: só as de nome
 /// `recap-motor-*` com pelo menos `idade_minima` (uma instância que esteja a trabalhar tem a sua mais nova).
 pub fn limpar_antigas(base: &Path, idade_minima: Duration) -> usize {
+    limpar_antigas_com_prefixo(base, PREFIXO_PASTA, idade_minima)
+}
+
+/// A mesma limpeza para pastas com outro prefixo (a ligação ao Claude tem as suas).
+pub(crate) fn limpar_antigas_com_prefixo(base: &Path, prefixo: &str, idade_minima: Duration) -> usize {
     let Ok(entradas) = fs::read_dir(base) else { return 0 };
     let mut apagadas = 0;
     for e in entradas.flatten() {
         let nome = e.file_name();
-        if !nome.to_string_lossy().starts_with(PREFIXO_PASTA) || !e.path().is_dir() {
+        if !nome.to_string_lossy().starts_with(prefixo) || !e.path().is_dir() {
             continue;
         }
         let idade = e
@@ -602,7 +607,7 @@ pub fn limpar_antigas(base: &Path, idade_minima: Duration) -> usize {
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -659,7 +664,7 @@ mod job {
 #[cfg(windows)]
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone)]
 pub struct OpcoesMotor {

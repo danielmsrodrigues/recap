@@ -1,14 +1,17 @@
 //! Núcleo do Recap para Windows: lógica pura, testável em qualquer sistema.
 
 pub mod biblioteca;
+pub mod claude;
 pub mod disco;
 pub mod modelos;
 pub mod modelos_whisper;
 pub mod motor;
 pub mod pesquisa;
+pub mod precos;
 pub mod texto;
 pub mod transcricao;
 
+pub use claude::{Bloco, Claude, ClaudeApi, ClaudeCode, ErroClaude, Esforco, Evento};
 pub use biblioteca::{Aula, AulaPorLer, Biblioteca, Cadeira, Curso, OrganizacaoCurso, Preferencias};
 pub use modelos_whisper::{ErroDescarga, ModeloWhisper};
 pub use motor::{ErroMotor, MotorProcesso, Reconhecedor};
