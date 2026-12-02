@@ -7,16 +7,17 @@
 use crate::aula::{self, ErroAula, AULA_JSON};
 use crate::biblioteca::{alterar_aula, Biblioteca};
 use crate::claude::{Claude, ErroClaude, Esforco, Evento, Pedido};
-use crate::disco::{e_ficheiro, falta, gravar_bytes, ler, ler_bytes, ErroDisco};
+use crate::disco::{e_ficheiro, falta, gravar_bytes, insistir, ler, ler_bytes, ErroDisco};
 use crate::explicacoes;
 use crate::ficha::{escrever_excerto, separar};
-use crate::lingua::Rotulos;
-use crate::modelos::{formatar_inteiro, AulaMeta, Geracao, Slide};
+use crate::lingua::{LinguaApontamentos, Rotulos};
+use crate::modelos::{formatar_inteiro, AulaMeta, Geracao, Slide, Transcricao};
 use crate::pedido::{conteudo, ContextoAula};
 use crate::prompts::{aplicar, SISTEMA_NOTAS};
 use crate::slides::{garantir_paginas_de_todos, resolver, PaginasPdf};
 use crate::titulo;
 use crate::transcricao::IdiomaAula;
+use chrono::{DateTime, Utc};
 use std::cell::Cell;
 use std::fmt;
 use std::path::Path;
@@ -106,6 +107,8 @@ pub enum Progresso {
 pub enum ErroGeracao {
     Aula(ErroAula),
     GuiaDoMac,
+    /// Os apontamentos com guia chegaram do Mac enquanto estes se faziam: ficaram os do Mac.
+    GuiaDoMacEntretanto,
     SemTranscricao,
     Claude(ErroClaude),
     /// Não se conseguiu guardar os apontamentos (ou a cópia dos anteriores): os que lá estavam ficaram.
@@ -118,6 +121,10 @@ impl fmt::Display for ErroGeracao {
         match self {
             ErroGeracao::Aula(e) => e.fmt(f),
             ErroGeracao::GuiaDoMac => f.write_str(PodeGerar::NaoTemGuiaDoMac.mensagem().unwrap_or_default()),
+            ErroGeracao::GuiaDoMacEntretanto => write!(
+                f,
+                "Entretanto chegaram do Mac apontamentos que usam o guia de estudo: ficaram esses, para não perderes as citações do guia."
+            ),
             ErroGeracao::SemTranscricao => write!(f, "Esta aula ainda não tem transcrição."),
             ErroGeracao::Claude(e) => e.fmt(f),
             ErroGeracao::Disco(e) => write!(f, "Não foi possível guardar os apontamentos: {e}."),
@@ -159,6 +166,26 @@ pub fn gerar_apontamentos(
     gerar_apontamentos_com(aula, b, claude, pdf, &OpcoesGeracao::default(), aviso, cancelado)
 }
 
+/// Os apontamentos já feitos pelo Claude (e pagos), à espera de irem para a pasta da aula. Quem não os conseguir guardar
+/// fica com eles e volta a tentar `guardar_apontamentos`, sem novo pedido.
+#[derive(Debug, Clone)]
+pub struct ApontamentosFeitos {
+    /// Com as explicações 💡, mas ainda com as marcas dos slides e sem o número da aula no título.
+    notas: String,
+    sobre: Option<String>,
+    geracao: Geracao,
+    capturas: Vec<Slide>,
+    lingua: LinguaApontamentos,
+    /// Quando se fez a transcrição de que saíram: se a aula tiver outra, já não servem.
+    transcricao_de: DateTime<Utc>,
+}
+
+impl ApontamentosFeitos {
+    pub fn sao_de(&self, t: &Transcricao) -> bool {
+        self.transcricao_de == t.criada_em
+    }
+}
+
 /// Gera os apontamentos de uma aula transcrita e guarda-os. Bloqueia durante minutos: corre-se numa thread à parte e
 /// cancela-se com `cancelado`. `aviso` corre nesta thread.
 pub fn gerar_apontamentos_com(
@@ -170,6 +197,20 @@ pub fn gerar_apontamentos_com(
     aviso: &dyn Fn(Progresso),
     cancelado: &AtomicBool,
 ) -> Result<Geracao, ErroGeracao> {
+    let feitos = fazer_apontamentos(pasta, b, claude, pdf, opcoes, aviso, cancelado)?;
+    guardar_apontamentos(pasta, b, pdf, &feitos, aviso, cancelado)
+}
+
+/// A parte que fala com o Claude. Não escreve nada.
+pub fn fazer_apontamentos(
+    pasta: &Path,
+    b: &Biblioteca,
+    claude: &dyn Claude,
+    pdf: &dyn PaginasPdf,
+    opcoes: &OpcoesGeracao,
+    aviso: &dyn Fn(Progresso),
+    cancelado: &AtomicBool,
+) -> Result<ApontamentosFeitos, ErroGeracao> {
     let verificar = || if cancelado.load(Ordering::SeqCst) { Err(ErroGeracao::Cancelado) } else { Ok(()) };
     let detalhe = |d: &str| aviso(Progresso::Detalhe(d.to_string()));
 
@@ -180,6 +221,7 @@ pub fn gerar_apontamentos_com(
         return Err(ErroGeracao::GuiaDoMac);
     }
     let transcricao = aula::ler_transcricao(pasta)?.ok_or(ErroGeracao::SemTranscricao)?;
+    let transcricao_de = transcricao.criada_em;
     let lingua = aberta.lingua();
     let sistema = aplicar(SISTEMA_NOTAS, IdiomaAula::de_codigo(&transcricao.idioma), &aberta.preferencias.definicoes.contexto_curso, lingua);
 
@@ -220,7 +262,6 @@ pub fn gerar_apontamentos_com(
         return Err(ErroGeracao::Claude(ErroClaude::RespostaVazia));
     }
     let mut geracao = resposta.geracao;
-    let truncada = geracao.truncada;
 
     // O que o professor deixou vago ganha uma 💡 na mesma linha. Se falhar, ficam os apontamentos sem elas.
     detalhe("A acrescentar explicações 💡…");
@@ -234,26 +275,50 @@ pub fn gerar_apontamentos_com(
     }
     verificar()?;
 
+    if geracao.truncada {
+        aviso(Progresso::Aviso(format!(
+            "Os apontamentos atingiram o limite de {} tokens e ficaram incompletos.",
+            formatar_inteiro(i64::from(MAX_TOKENS))
+        )));
+    }
+    Ok(ApontamentosFeitos { notas, sobre, geracao, capturas, lingua, transcricao_de })
+}
+
+/// Põe os apontamentos feitos na pasta da aula: os slides, o título com o número e os ficheiros. Só escreve se os atuais
+/// se puderem trocar; falhar não os altera, e pode repetir-se.
+pub fn guardar_apontamentos(
+    pasta: &Path,
+    b: &Biblioteca,
+    pdf: &dyn PaginasPdf,
+    feitos: &ApontamentosFeitos,
+    aviso: &dyn Fn(Progresso),
+    cancelado: &AtomicBool,
+) -> Result<Geracao, ErroGeracao> {
+    let verificar = || if cancelado.load(Ordering::SeqCst) { Err(ErroGeracao::Cancelado) } else { Ok(()) };
+    let ler_meta = || insistir(|| ler::<AulaMeta>(&pasta.join(AULA_JSON))).map(|d| d.valor).map_err(ErroAula::PorLer);
+
+    verificar()?;
+    aviso(Progresso::Detalhe("A guardar os apontamentos…".to_string()));
     // As páginas dos PDFs só se desenham agora, com o texto já feito: cancelar antes não deixa nada na pasta.
     let garantidas = {
         let paginas = PaginasCancelaveis { pdf, cancelado };
-        garantir_paginas_de_todos(pasta, &aberta.aula.meta.nomes_pdfs.clone().unwrap_or_default(), &paginas)
+        garantir_paginas_de_todos(pasta, &ler_meta()?.nomes_pdfs.unwrap_or_default(), &paginas)
     };
     verificar()?;
     garantidas.avisos.iter().for_each(|a| aviso(Progresso::Aviso(a.clone())));
-    let imagens = garantidas.imagens(&capturas);
-    notas = resolver(&notas, &imagens);
-    let sobre = sobre.map(|s| resolver(&s, &imagens));
+    let imagens = garantidas.imagens(&feitos.capturas);
+    let mut notas = resolver(&feitos.notas, &imagens);
+    let sobre = feitos.sobre.as_deref().map(|s| resolver(s, &imagens));
 
-    // Lido de novo: o título pode ter sido mudado à mão enquanto o Claude escrevia. E tem de se conseguir ler já, antes
-    // de trocar os apontamentos: falhar depois fazia repetir a geração, e a cópia dos antigos perdia-se.
-    let meta = ler::<AulaMeta>(&pasta.join(AULA_JSON)).map_err(ErroAula::PorLer)?.valor;
+    // Lido de novo: o título pode ter sido mudado à mão enquanto o Claude escrevia. Se não se lê, falha-se aqui, com os
+    // apontamentos antigos no lugar: trocá-los sem conseguir registar a geração deixava a aula a meio.
+    let meta = ler_meta()?;
     let mut titulo_novo = None;
     if meta.titulo_manual != Some(true) {
         if let Some(tema) = titulo::tema(&notas) {
             match b.numero_da_aula(pasta) {
                 Ok(n) => {
-                    let t = titulo::titulo(n as u32, &tema, &Rotulos::rotulo("Aula", lingua));
+                    let t = titulo::titulo(n as u32, &tema, &Rotulos::rotulo("Aula", feitos.lingua));
                     notas = titulo::trocar_cabecalho(&notas, &t);
                     titulo_novo = Some(t);
                 }
@@ -261,15 +326,13 @@ pub fn gerar_apontamentos_com(
             }
         }
     }
-    if truncada {
-        aviso(Progresso::Aviso(format!(
-            "Os apontamentos atingiram o limite de {} tokens e ficaram incompletos.",
-            formatar_inteiro(i64::from(MAX_TOKENS))
-        )));
+    // O que se viu ao começar pode ter mudado: os do Mac com o guia não se trocam, mesmo chegados agora.
+    if pasta.parent().is_some_and(|cadeira| pode_gerar(pasta, cadeira) == PodeGerar::NaoTemGuiaDoMac) {
+        return Err(ErroGeracao::GuiaDoMacEntretanto);
     }
     verificar()?;
-    escrever(pasta, &notas, sobre.as_deref(), &geracao, titulo_novo, aviso)?;
-    Ok(geracao)
+    escrever(pasta, &notas, sobre.as_deref(), &feitos.geracao, titulo_novo, aviso)?;
+    Ok(feitos.geracao.clone())
 }
 
 /// A cópia dos apontamentos atuais, os novos, o excerto da cadeira e o `aula.json`, por esta ordem: pare-se onde se
@@ -283,7 +346,7 @@ fn escrever(
     aviso: &dyn Fn(Progresso),
 ) -> Result<(), ErroGeracao> {
     let ficheiro = pasta.join(APONTAMENTOS_MD);
-    match ler_bytes(&ficheiro) {
+    match insistir(|| ler_bytes(&ficheiro)) {
         Ok(atuais) => gravar_bytes(&pasta.join(APONTAMENTOS_ANTERIOR_MD), &atuais).map_err(ErroGeracao::Disco)?,
         Err(ErroDisco::NaoExiste) => {}
         Err(e) => return Err(ErroGeracao::Disco(e)),
@@ -292,11 +355,13 @@ fn escrever(
     if let Err(e) = escrever_excerto(sobre, pasta) {
         aviso(Progresso::Aviso(format!("Os apontamentos ficaram guardados, mas não o que a aula disse sobre a cadeira: {e}.")));
     }
-    let gravada = alterar_aula(pasta, |m| {
-        m.geracoes.push(geracao.clone());
-        if let Some(t) = titulo.filter(|_| m.titulo_manual != Some(true)) {
-            m.titulo = t;
-        }
+    let gravada = insistir(|| {
+        alterar_aula(pasta, |m| {
+            m.geracoes.push(geracao.clone());
+            if let Some(t) = titulo.as_ref().filter(|_| m.titulo_manual != Some(true)) {
+                m.titulo = t.clone();
+            }
+        })
     });
     if let Err(e) = gravada {
         aviso(Progresso::Aviso(format!("Os apontamentos ficaram guardados, mas não o título novo nem o registo desta geração: {e}.")));

@@ -295,3 +295,31 @@ fn o_curso_de_uma_aula_pelo_caminho() {
         assert_eq!(curso(fora), None, "{fora}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Ficheiros em uso por um momento
+// ---------------------------------------------------------------------------
+
+#[test]
+fn insistir_so_repete_o_que_esta_por_ler() {
+    use nucleo::disco::insistir_com;
+    use nucleo::ErroDisco;
+    use std::cell::Cell;
+    let caso = |erros: u32, erro: ErroDisco| {
+        let (vezes, esperas) = (Cell::new(0), Cell::new(0));
+        let r = insistir_com(
+            || {
+                vezes.set(vezes.get() + 1);
+                if vezes.get() <= erros { Err(erro.clone()) } else { Ok(7) }
+            },
+            &|_| esperas.set(esperas.get() + 1),
+        );
+        (r.ok(), vezes.get(), esperas.get())
+    };
+    let em_uso = || ErroDisco::PorLer("em uso".into());
+    assert_eq!(caso(0, em_uso()), (Some(7), 1, 0));
+    assert_eq!(caso(3, em_uso()), (Some(7), 4, 3));
+    assert_eq!(caso(9, em_uso()), (None, 5, 4));
+    assert_eq!(caso(9, ErroDisco::NaoExiste), (None, 1, 0));
+    assert_eq!(caso(9, ErroDisco::Json("x".into())), (None, 1, 0));
+}

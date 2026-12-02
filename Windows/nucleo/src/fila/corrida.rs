@@ -1,13 +1,14 @@
 //! Uma passagem de um trabalho pelas etapas, do vídeo aos apontamentos (`PipelineRunner.executar`). Corre na thread da
 //! fila e só escreve no trabalho enquanto for a corrida dele: depois de cancelado ou repetido, o que disser já não conta.
 
-use super::guardada::ultima_geracao;
-use super::job::{EstadoJob, Etapa, Job, PorGravar, Trabalho};
+use super::guardada::JaGerou;
+use super::job::{EstadoJob, Etapa, Inicio, Job, PorGravar, PorGuardar, Trabalho};
 use super::Interior;
 use crate::aula::{self, ErroAula};
 use crate::claude::ErroClaude;
 use crate::disco::{falta, ErroDisco};
-use crate::geracao::{gerar_apontamentos_com, ErroGeracao, Progresso};
+use crate::biblioteca::mesmo_caminho;
+use crate::geracao::{fazer_apontamentos, guardar_apontamentos, ErroGeracao, Progresso};
 use crate::modelos::{formatar_duracao, Segmento, Transcricao};
 use crate::modelos_whisper::{ErroDescarga, ModeloWhisper};
 use crate::motor::ErroMotor;
@@ -105,6 +106,28 @@ impl Corrida<'_> {
         e.jobs.iter_mut().find(|t| t.id == self.id && t.corrida == self.numero && t.estado == EstadoJob::ACorrer).map(f)
     }
 
+    /// O que ficou feito nesta corrida regista-se mesmo que a tenham cancelado entretanto.
+    fn registar(&self, f: impl FnOnce(&mut Trabalho)) {
+        {
+            let mut e = self.interior.estado();
+            let esta = |t: &&mut Trabalho| {
+                t.id == self.id && t.corrida == self.numero && matches!(t.estado, EstadoJob::ACorrer | EstadoJob::Cancelado)
+            };
+            if let Some(t) = e.jobs.iter_mut().find(esta) {
+                f(t);
+            }
+        }
+        self.interior.notificar();
+    }
+
+    /// O trabalho esteja como estiver, ou o que tomou o lugar dele na mesma aula: para o que já se fez e falta pôr no disco.
+    fn no_trabalho<T: Default>(&self, f: impl FnOnce(&mut Trabalho) -> T) -> T {
+        let mut e = self.interior.estado();
+        let i = e.jobs.iter().position(|t| t.id == self.id);
+        let i = i.or_else(|| e.jobs.iter().position(|t| mesmo_caminho(&t.job.pasta_aula, &self.job.pasta_aula)));
+        i.map(|i| f(&mut e.jobs[i])).unwrap_or_default()
+    }
+
     fn verificar(&self) -> Result<(), Erro> {
         if self.cancelado.load(Ordering::SeqCst) {
             Err(Erro::Cancelado)
@@ -115,73 +138,103 @@ impl Corrida<'_> {
 
     pub fn executar(&self, motor: &mut Option<MotorAberto>) -> Result<Fim, Erro> {
         let pasta = self.job.pasta_aula.as_path();
-        self.obter_transcricao(pasta, motor)?;
-        self.verificar()?;
+        self.obter_transcricao(pasta, motor).map_err(|e| match e {
+            Erro::Falha(m) if self.no_trabalho(|t| t.por_gravar.is_some()) => Erro::Falha(format!(
+                "{m} A transcrição não se perdeu: enquanto este trabalho estiver na fila e o Recap aberto, \"Tentar de novo\" só a volta a gravar."
+            )),
+            e => e,
+        })?;
         if !self.job.gerar_apontamentos {
             return Ok(Fim::Feito);
         }
-        if self.interior.estado().pausa.is_some() {
-            return Ok(Fim::Pausado);
-        }
-        self.gerar(pasta)?;
-        Ok(Fim::Feito)
+        self.verificar()?;
+        self.gerar(pasta).map_err(|e| match e {
+            Erro::Falha(m) if self.no_trabalho(|t| t.por_guardar.is_some()) => Erro::Falha(format!(
+                "{m} Os apontamentos novos não se perderam: enquanto este trabalho estiver na fila e o Recap aberto, \"Tentar de novo\" só os volta a guardar."
+            )),
+            e => e,
+        })
     }
 
     // MARK: Transcrição
 
     /// Deixa a aula com transcrição. A que já existe reutiliza-se; só se refaz apagando o `transcricao.json`.
     fn obter_transcricao(&self, pasta: &Path, motor: &mut Option<MotorAberto>) -> Result<(), Erro> {
+        if falta(pasta) {
+            return Err(ErroAula::Desapareceu.into());
+        }
         if let Some(existente) = aula::ler_transcricao(pasta)? {
-            self.mudar(|t| {
-                t.saltar(Etapa::Audio, Some("Transcrição já existente"));
-                t.saltar(Etapa::Transcricao, Some("Reutilizada de transcricao.json"));
-            });
-            if let Err(e) = aula::completar_transcricao(pasta, &existente) {
-                let aviso = aviso_de_meta(&e);
-                self.mudar(|t| {
-                    if !t.avisos_transcricao.contains(&aviso) {
-                        t.avisos_transcricao.push(aviso);
-                    }
-                });
-            }
+            self.reutilizar(pasta, &existente);
             return Ok(());
         }
-        if self.job.so_apontamentos {
+        let por_gravar = self.no_trabalho(|t| t.por_gravar.clone());
+        if self.job.so_apontamentos && por_gravar.is_none() {
             return Err(ErroGeracao::SemTranscricao.into());
         }
         let aberta = aula::abrir(&self.interior.servicos.biblioteca(), pasta)?;
         let idioma = aberta.idioma();
-        let da_aula = || aberta.aula.meta.video.as_ref().map(|v| PathBuf::from(&v.caminho));
-        let video = self.job.video.clone().filter(|v| !falta(v)).or_else(da_aula).filter(|v| !falta(v));
+        let da_aula = aberta.aula.meta.video.as_ref().map(|v| PathBuf::from(&v.caminho));
+        let candidatos: Vec<PathBuf> = self.job.video.iter().cloned().chain(da_aula).collect();
+        let video = candidatos.iter().find(|v| !falta(v)).cloned();
 
-        // Uma transcrição já feita que só não se conseguiu gravar, se ainda for do mesmo vídeo e da mesma língua.
-        let guardada = self.se_ainda_for(|t| t.por_gravar.take()).flatten();
-        let feita = guardada.filter(|g| g.transcricao.idioma == idioma.codigo() && Some(&g.video) == video.as_ref());
-
+        // Uma transcrição já feita que só falta gravar serve se a língua é a mesma e não se escolheu outro vídeo. O dela
+        // pode já lá não estar: não faz falta.
+        let serve = |p: &PorGravar| {
+            let mesmo_video = video.as_ref().map_or_else(|| candidatos.contains(&p.video), |v| *v == p.video);
+            p.transcricao.idioma == idioma.codigo() && (mesmo_video || self.job.so_apontamentos)
+        };
         self.mudar(|t| t.iniciar(Etapa::Audio, None, None));
-        let video = video.ok_or_else(|| Erro::Falha("O vídeo desta aula não foi encontrado. Localiza-o na aula e tenta de novo.".to_string()))?;
-        let feita = match feita {
-            Some(f) => f,
-            None => self.transcrever(&video, idioma, &aberta.cadeira.meta.glossario, motor)?,
+        let feita = match por_gravar {
+            Some(p) if serve(&p) => p,
+            _ => {
+                self.no_trabalho(|t| t.por_gravar = None);
+                let video = video.ok_or_else(|| Erro::Falha("O vídeo desta aula não foi encontrado. Localiza-o na aula e tenta de novo.".to_string()))?;
+                let feita = self.transcrever(&video, idioma, &aberta.cadeira.meta.glossario, motor)?;
+                // Fica no trabalho até estar no disco: são horas do computador.
+                self.no_trabalho(|t| t.por_gravar = Some(feita.clone()));
+                feita
+            }
         };
         self.verificar()?;
+        // Enquanto se transcrevia pode ter chegado outra (do Mac, pela nuvem): fica essa.
+        if let Some(chegou) = aula::ler_transcricao(pasta)? {
+            self.no_trabalho(|t| {
+                t.por_gravar = None;
+                t.avisos_transcricao.clear();
+            });
+            self.reutilizar(pasta, &chegou);
+            return Ok(());
+        }
         match aula::guardar_transcricao(pasta, &feita.transcricao) {
-            Ok(meta) => self.mudar(|t| {
-                if let Err(e) = meta {
-                    t.avisos_transcricao.push(aviso_de_meta(&e));
-                }
-                t.concluir(Etapa::Audio, format!("{} de áudio", formatar_duracao(feita.transcricao.duracao)));
-                t.concluir(Etapa::Transcricao, feita.detalhe);
-                t.quedas = 0;
-            }),
-            Err(_) if falta(pasta) => return Err(ErroAula::Desapareceu.into()),
-            Err(e) => {
-                self.se_ainda_for(|t| t.por_gravar = Some(feita));
-                return Err(Erro::Falha(format!("Não foi possível guardar a transcrição: {e}. Ela não se perdeu: \"Tentar de novo\" volta só a gravá-la.")));
+            Ok(meta) => {
+                self.no_trabalho(|t| t.por_gravar = None);
+                self.registar(|t| {
+                    if let Err(e) = meta {
+                        t.avisos_transcricao.push(aviso_de_meta(&e));
+                    }
+                    t.concluir(Etapa::Audio, format!("{} de áudio", formatar_duracao(feita.transcricao.duracao)));
+                    t.concluir(Etapa::Transcricao, feita.detalhe);
+                    t.quedas = 0;
+                });
             }
+            Err(_) if falta(pasta) => return Err(ErroAula::Desapareceu.into()),
+            Err(e) => return Err(Erro::Falha(format!("Não foi possível guardar a transcrição: {e}."))),
         }
         self.interior.guardar();
         Ok(())
+    }
+
+    /// A transcrição que está na pasta serve: só se completa o que lhe falte à volta.
+    fn reutilizar(&self, pasta: &Path, existente: &Transcricao) {
+        let completa = aula::completar_transcricao(pasta, existente);
+        self.registar(|t| {
+            t.saltar(Etapa::Audio, Some("Transcrição já existente"));
+            t.saltar(Etapa::Transcricao, Some("Reutilizada de transcricao.json"));
+            t.avisos_transcricao.retain(|a| !a.starts_with(AVISO_DE_META));
+            if let Err(e) = completa {
+                t.avisos_transcricao.push(aviso_de_meta(&e));
+            }
+        });
     }
 
     fn transcrever(&self, video: &Path, idioma: IdiomaAula, glossario: &str, motor: &mut Option<MotorAberto>) -> Result<PorGravar, Erro> {
@@ -277,17 +330,54 @@ impl Corrida<'_> {
 
     // MARK: Apontamentos
 
-    fn gerar(&self, pasta: &Path) -> Result<(), Erro> {
-        let servicos = &self.interior.servicos;
-        let ultima = ultima_geracao(pasta);
+    fn gerar(&self, pasta: &Path) -> Result<Fim, Erro> {
         self.mudar(|t| {
             t.texto.clear();
             t.avisos_apontamentos.clear();
             t.iniciar(Etapa::Apontamentos, Some("A preparar o pedido…".to_string()), None);
-            t.a_gerar_desde = Some(ultima);
         });
+        let inicio = Inicio::de(pasta).map_err(|e| Erro::Falha(format!("Não foi possível ler os apontamentos atuais desta aula: {e}.")))?;
+        // Uma geração que a app deixou a meio pode já ter trocado os apontamentos.
+        let interrompida = self.no_trabalho(|t| t.a_gerar_desde.clone());
+        match interrompida.map_or(JaGerou::Nao, |antes| antes.ja_gerou(&inicio)) {
+            JaGerou::Nao => {}
+            ja => {
+                self.registar(|t| {
+                    t.a_gerar_desde = None;
+                    t.concluir(Etapa::Apontamentos, "Já estavam gerados".to_string());
+                    if ja == JaGerou::Mudaram {
+                        t.avisos_apontamentos.push("Os apontamentos já tinham mudado; não se geraram outra vez.".to_string());
+                    }
+                });
+                return Ok(Fim::Feito);
+            }
+        }
+        let transcricao = aula::ler_transcricao(pasta)?.ok_or(ErroGeracao::SemTranscricao)?;
+        let por_guardar = self.no_trabalho(|t| {
+            t.por_guardar = t.por_guardar.take().filter(|p| p.feitos.sao_de(&transcricao));
+            t.por_guardar.clone()
+        });
+        // Guardar o que já está feito não precisa do Claude.
+        if por_guardar.is_none() && self.interior.estado().pausa.is_some() {
+            return Ok(Fim::Pausado);
+        }
+        self.mudar(|t| t.a_gerar_desde = Some(inicio));
         self.interior.guardar();
-        let claude = servicos.claude()?;
+        let resultado = self.fazer_e_guardar(pasta, por_guardar);
+        // Sabe-se como acabou: os apontamentos trocaram-se, ou estão como estavam.
+        self.registar(|t| {
+            t.a_gerar_desde = None;
+            if let Ok(resumo) = &resultado {
+                t.concluir(Etapa::Apontamentos, resumo.clone());
+                t.texto.clear();
+            }
+        });
+        resultado.map(|_| Fim::Feito)
+    }
+
+    /// Devolve o resumo da geração. O que o Claude escreveu fica no trabalho até estar no disco: já se pagou.
+    fn fazer_e_guardar(&self, pasta: &Path, por_guardar: Option<PorGuardar>) -> Result<String, Erro> {
+        let servicos = &self.interior.servicos;
         let aviso = |p: Progresso| match p {
             Progresso::Texto(novo) => self.mudar_aos_poucos(|t| {
                 t.texto.push_str(&novo);
@@ -297,27 +387,32 @@ impl Corrida<'_> {
             Progresso::Detalhe(d) => self.mudar(|t| t.detalhar(Etapa::Apontamentos, None, d)),
             Progresso::Aviso(a) => self.mudar(|t| t.avisos_apontamentos.push(a)),
         };
-        let g = gerar_apontamentos_com(
-            pasta,
-            &servicos.biblioteca(),
-            claude.as_ref(),
-            servicos.paginas_pdf(),
-            &servicos.opcoes_geracao(),
-            &aviso,
-            &self.cancelado,
-        )?;
+        let biblioteca = servicos.biblioteca();
+        let feitos = match por_guardar {
+            Some(p) => {
+                self.mudar(|t| t.avisos_apontamentos = p.avisos);
+                p.feitos
+            }
+            None => {
+                let claude = servicos.claude()?;
+                let opcoes = servicos.opcoes_geracao();
+                let feitos = fazer_apontamentos(pasta, &biblioteca, claude.as_ref(), servicos.paginas_pdf(), &opcoes, &aviso, &self.cancelado)?;
+                self.no_trabalho(|t| t.por_guardar = Some(PorGuardar { feitos: feitos.clone(), avisos: t.avisos_apontamentos.clone() }));
+                feitos
+            }
+        };
+        let g = guardar_apontamentos(pasta, &biblioteca, servicos.paginas_pdf(), &feitos, &aviso, &self.cancelado)?;
+        self.no_trabalho(|t| t.por_guardar = None);
         let mut resumo = g.resumo();
         if g.modelo_servido != g.modelo_pedido {
             resumo.push_str(&format!(" · servido por {} (fallback)", g.modelo_servido));
         }
-        self.mudar(|t| {
-            t.concluir(Etapa::Apontamentos, resumo);
-            t.texto.clear();
-        });
-        Ok(())
+        Ok(resumo)
     }
 }
 
+const AVISO_DE_META: &str = "A transcrição ficou guardada, mas não a duração no aula.json";
+
 fn aviso_de_meta(e: &ErroDisco) -> String {
-    format!("A transcrição ficou guardada, mas não a duração no aula.json: {e}.")
+    format!("{AVISO_DE_META}: {e}.")
 }

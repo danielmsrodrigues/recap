@@ -1,12 +1,13 @@
 //! O `fila.json`: os trabalhos por acabar (à espera, a correr, falhados), para voltarem quando a app se abrir.
 
-use super::job::{EstadoJob, Etapa, Fase, Job, Trabalho};
-use crate::disco::{caminho_fs, criar_pastas, existe, falta, gravar, ler, Documento, ErroDisco};
+use super::job::{EstadoJob, Etapa, Fase, Inicio, Job, Trabalho};
+use crate::aula::AULA_JSON;
+use crate::disco::{caminho_fs, criar_pastas, falta, gravar, insistir, ler, ler_bytes, Documento, ErroDisco};
 use crate::geracao::APONTAMENTOS_MD;
 use crate::modelos::AulaMeta;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use uuid::Uuid;
 
 /// Com tantas mortes seguidas da app a meio dele, um trabalho já não corre sozinho.
@@ -36,10 +37,11 @@ struct JobGuardado {
     quedas: u32,
     #[serde(default)]
     avisos_transcricao: Vec<String>,
-    /// Os apontamentos estavam a ser gerados (ver `Trabalho::a_gerar_desde`).
+    /// Os apontamentos estavam a ser gerados (ver `Inicio`), e como estava a aula quando começaram.
     #[serde(default)]
     a_gerar: bool,
     ultima_geracao: Option<Uuid>,
+    apontamentos_antes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -71,25 +73,19 @@ impl Guardada {
                 quedas: t.quedas,
                 avisos_transcricao: t.avisos_transcricao.clone(),
                 a_gerar: t.a_gerar_desde.is_some(),
-                ultima_geracao: t.a_gerar_desde.flatten(),
+                ultima_geracao: t.a_gerar_desde.as_ref().and_then(|i| i.ultima_geracao),
+                apontamentos_antes: t.a_gerar_desde.as_ref().and_then(|i| i.apontamentos.clone()),
             })
         });
         Guardada { jobs: jobs.collect() }
     }
 
-    /// Sem ficheiro, a fila está vazia. Um que está em uso (um antivírus) tenta-se mais umas vezes antes de desistir dele.
+    /// Sem ficheiro, a fila está vazia.
     pub fn ler(ficheiro: &Path) -> Result<Guardada, ErroDisco> {
-        let mut tentativa = 1;
-        loop {
-            match ler::<Guardada>(ficheiro) {
-                Ok(d) => return Ok(d.valor),
-                Err(ErroDisco::NaoExiste) => return Ok(Guardada::default()),
-                Err(ErroDisco::PorLer(_)) if tentativa < 5 => {
-                    tentativa += 1;
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(e) => return Err(e),
-            }
+        match insistir(|| ler::<Guardada>(ficheiro)) {
+            Ok(d) => Ok(d.valor),
+            Err(ErroDisco::NaoExiste) => Ok(Guardada::default()),
+            Err(e) => Err(e),
         }
     }
 
@@ -107,7 +103,7 @@ impl Guardada {
             // Se falta a própria pasta das aulas (um disco por ligar), não se sabe nada da aula: fica na fila.
             if falta(&j.pasta_aula) && !falta(raiz) {
                 avisos.push(format!("A aula \"{}\" já não está na pasta das aulas e saiu da fila.", j.titulo));
-            } else if !j.ja_gerou() {
+            } else {
                 trabalhos.push(j.repor());
             }
         }
@@ -116,15 +112,6 @@ impl Guardada {
 }
 
 impl JobGuardado {
-    /// A app morreu depois de guardar os apontamentos e antes de a fila o saber. Voltar a gerá-los pagava-se outra vez e
-    /// punha os novos por cima da cópia dos antigos.
-    fn ja_gerou(&self) -> bool {
-        if !self.a_gerar || !existe(&self.pasta_aula.join(APONTAMENTOS_MD)) {
-            return false;
-        }
-        ultima_geracao(&self.pasta_aula).is_some_and(|g| Some(g) != self.ultima_geracao)
-    }
-
     fn repor(self) -> Trabalho {
         let job = Job {
             pasta_aula: self.pasta_aula,
@@ -135,6 +122,7 @@ impl JobGuardado {
         };
         let mut t = Trabalho::novo(self.id, job);
         t.avisos_transcricao = self.avisos_transcricao;
+        t.a_gerar_desde = self.a_gerar.then_some(Inicio { ultima_geracao: self.ultima_geracao, apontamentos: self.apontamentos_antes });
         t.quedas = self.quedas + u32::from(self.estado == Estado::ACorrer);
         if self.estado == Estado::Falhou {
             t.estado = EstadoJob::Falhou;
@@ -149,9 +137,39 @@ impl JobGuardado {
     }
 }
 
-/// O identificador da última geração registada no `aula.json`.
-pub(super) fn ultima_geracao(aula: &Path) -> Option<Uuid> {
-    ler::<AulaMeta>(&aula.join(crate::aula::AULA_JSON)).ok()?.valor.geracoes.last().map(|g| g.id)
+/// Se os apontamentos se trocaram desde o `Inicio` de uma geração interrompida.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum JaGerou {
+    Nao,
+    /// Trocaram-se e a geração ficou no `aula.json`: não falta nada.
+    Sim,
+    /// Só se sabe que são outros (a app morreu antes do `aula.json`, ou alguém os mudou).
+    Mudaram,
+}
+
+impl Inicio {
+    pub fn de(aula: &Path) -> Result<Inicio, ErroDisco> {
+        let apontamentos = match insistir(|| ler_bytes(&aula.join(APONTAMENTOS_MD))) {
+            Ok(dados) => Some(Sha256::digest(&dados).iter().map(|b| format!("{b:02x}")).collect()),
+            Err(ErroDisco::NaoExiste) => None,
+            Err(e) => return Err(e),
+        };
+        let meta = insistir(|| ler::<AulaMeta>(&aula.join(AULA_JSON)))?.valor;
+        Ok(Inicio { ultima_geracao: meta.geracoes.last().map(|g| g.id), apontamentos })
+    }
+
+    /// Gerar outra vez depois de trocados pagava-se de novo e punha os novos por cima da cópia dos antigos.
+    pub fn ja_gerou(&self, agora: &Inicio) -> JaGerou {
+        if agora.apontamentos.is_none() {
+            JaGerou::Nao
+        } else if agora.ultima_geracao.is_some() && agora.ultima_geracao != self.ultima_geracao {
+            JaGerou::Sim
+        } else if agora.apontamentos != self.apontamentos {
+            JaGerou::Mudaram
+        } else {
+            JaGerou::Nao
+        }
+    }
 }
 
 /// Põe de lado um `fila.json` que não se lê, sem substituir outro que já lá esteja. Devolve o nome com que ficou.

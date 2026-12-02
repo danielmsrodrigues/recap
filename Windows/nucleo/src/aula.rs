@@ -2,7 +2,7 @@
 //! de cada vez. Sem saber ao certo a língua e o glossário não se começa: uma transcrição na língua errada é para sempre.
 
 use crate::biblioteca::{alterar_aula, mesmo_caminho, Aula, Biblioteca, Cadeira, Preferencias};
-use crate::disco::{existe, falta, gravar, gravar_bytes, ler, remover_ficheiro, Documento, ErroDisco};
+use crate::disco::{existe, falta, gravar, gravar_bytes, insistir, ler, remover_ficheiro, Documento, ErroDisco};
 use crate::lingua::LinguaApontamentos;
 use crate::modelos::Transcricao;
 use crate::transcricao::IdiomaAula;
@@ -97,7 +97,7 @@ pub fn abrir(b: &Biblioteca, pasta: &Path) -> Result<AulaAberta, ErroAula> {
 
 /// `None` só se não houver ficheiro: um que existe mas não se lê é um erro, para não se transcrever por cima.
 pub fn ler_transcricao(pasta: &Path) -> Result<Option<Transcricao>, ErroAula> {
-    match ler::<Transcricao>(&pasta.join(TRANSCRICAO_JSON)) {
+    match insistir(|| ler::<Transcricao>(&pasta.join(TRANSCRICAO_JSON))) {
         Ok(d) => Ok(Some(d.valor)),
         Err(ErroDisco::NaoExiste) => Ok(None),
         Err(e) => Err(ErroAula::TranscricaoPorLer(e)),

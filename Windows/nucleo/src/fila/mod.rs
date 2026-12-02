@@ -15,6 +15,7 @@ pub use corrida::aviso_de_leitura_curta;
 pub use job::{EstadoJob, Etapa, EtapaVista, Fase, Job, JobVista};
 
 use crate::biblioteca::mesmo_caminho;
+use crate::disco::falta;
 use crate::servicos::Servicos;
 use corrida::{Corrida, Erro, Fim, MotorAberto};
 use guardada::Guardada;
@@ -82,7 +83,8 @@ impl Interior {
     fn notificar(&self) {
         let agora = self.servicos.agora();
         self.estado().ultimo_aviso = Some(agora);
-        (self.ao_mudar)();
+        // Um pânico da interface não pode levar a thread da fila com ele.
+        let _ = catch_unwind(AssertUnwindSafe(|| (self.ao_mudar)()));
     }
 
     fn notificar_sem_pressa(&self) {
@@ -113,7 +115,8 @@ impl Interior {
             return;
         }
         if g.por_afastar {
-            if guardada::por_de_lado(&self.ficheiro).is_err() {
+            // Se entretanto alguém o apagou ou o tirou dali, já não há nada a proteger.
+            if !falta(&self.ficheiro) && guardada::por_de_lado(&self.ficheiro).is_err() {
                 return;
             }
             g.por_afastar = false;
@@ -132,6 +135,11 @@ impl Interior {
     }
 
     fn recuperar(&self) -> Vec<String> {
+        if self.estado().recuperada {
+            return Vec::new();
+        }
+        // Antes de trancar: os serviços nunca se chamam com trincos na mão.
+        let raiz = self.servicos.biblioteca().raiz().to_path_buf();
         let mut g = self.gravador();
         if self.estado().recuperada {
             return Vec::new();
@@ -139,7 +147,7 @@ impl Interior {
         let (repostos, avisos) = match Guardada::ler(&self.ficheiro) {
             Ok(guardada) => {
                 g.ultima = Some(guardada.clone());
-                guardada.repor(self.servicos.biblioteca().raiz())
+                guardada.repor(&raiz)
             }
             Err(e) => {
                 let aviso = match guardada::por_de_lado(&self.ficheiro) {
@@ -234,12 +242,14 @@ impl Interior {
     fn terminar(&self, corrida: &Corrida, resultado: Result<Fim, Erro>) {
         let mut guarda = self.estado();
         let e = &mut *guarda;
-        // Cancelado ou repetido entretanto: o resultado desta corrida já não é dele.
-        let Some(t) = e.jobs.iter_mut().find(|t| t.id == corrida.id && t.corrida == corrida.numero && t.estado == EstadoJob::ACorrer) else {
+        // Repetido entretanto: o resultado desta corrida já não é dele. Cancelado, só conta se chegou a fazer tudo (o
+        // cancelamento veio tarde, e os ficheiros já lá estão).
+        let feito = matches!(resultado, Ok(Fim::Feito));
+        let conta = |t: &Trabalho| t.estado == EstadoJob::ACorrer || (feito && t.estado == EstadoJob::Cancelado);
+        let Some(t) = e.jobs.iter_mut().find(|t| t.id == corrida.id && t.corrida == corrida.numero && conta(t)) else {
             return;
         };
         t.quedas = 0;
-        t.a_gerar_desde = None;
         match resultado {
             Ok(Fim::Feito) => t.estado = EstadoJob::Concluido,
             Ok(Fim::Pausado) if e.pausa.is_some() => t.pausar(),
@@ -268,7 +278,8 @@ pub struct Fila {
 
 impl Fila {
     /// `ficheiro` é o `fila.json` (na app, `%LOCALAPPDATA%\Recap\fila.json`). `ao_mudar` corre em qualquer thread, muitas
-    /// vezes por segundo, e deve só mandar a interface ver o `estado` outra vez. A seguir chama-se `recuperar`.
+    /// vezes por segundo, e deve só mandar a interface ver o `estado` outra vez. Pode usar a fila (nada está trancado),
+    /// mas o que a muda volta a avisar. A seguir chama-se `recuperar`.
     pub fn nova(ficheiro: PathBuf, servicos: Arc<dyn Servicos>, ao_mudar: Box<dyn Fn() + Send + Sync>) -> Fila {
         let interior =
             Arc::new(Interior { servicos, ficheiro, ao_mudar, estado: Mutex::default(), sinal: Condvar::new(), gravador: Mutex::default() });
@@ -302,12 +313,20 @@ impl Fila {
             if let Some(t) = e.jobs.iter().find(|t| t.ativo() && da_aula(t)) {
                 return t.id;
             }
+            let mut novo = Trabalho::novo(Uuid::new_v4(), job.clone());
+            // O trabalho feito que o anterior não conseguiu pôr no disco passa para este.
+            for antigo in e.jobs.iter_mut().filter(|t| da_aula(t)) {
+                if let Some(p) = antigo.por_gravar.take() {
+                    novo.por_gravar = Some(p);
+                    novo.avisos_transcricao = std::mem::take(&mut antigo.avisos_transcricao);
+                }
+                novo.por_guardar = antigo.por_guardar.take().or(novo.por_guardar);
+            }
             e.jobs.retain(|t| !da_aula(t));
             // Com a fila parada, é alguém a pedir agora: volta-se a tentar o Claude em vez de esperar por uma falha antiga.
             if !e.jobs.iter().any(Trabalho::ativo) {
                 e.pausa = None;
             }
-            let novo = Trabalho::novo(Uuid::new_v4(), job);
             let id = novo.id;
             e.jobs.push(novo);
             id

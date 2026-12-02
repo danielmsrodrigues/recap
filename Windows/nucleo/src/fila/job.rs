@@ -1,5 +1,6 @@
 //! Um trabalho da fila (`Job.swift`): o que se pediu, em que etapa vai e o que a interface mostra dele.
 
+use crate::geracao::ApontamentosFeitos;
 use crate::modelos::Transcricao;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -124,6 +125,21 @@ pub(super) struct PorGravar {
     pub detalhe: String,
 }
 
+/// Uns apontamentos feitos pelo Claude que ainda não se guardaram, com o que se avisou ao fazê-los.
+#[derive(Debug, Clone)]
+pub(super) struct PorGuardar {
+    pub feitos: ApontamentosFeitos,
+    pub avisos: Vec<String>,
+}
+
+/// Como estava a aula quando se começou a gerar os apontamentos: se a app morrer a meio, vê-se por aqui se já se trocaram.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Inicio {
+    pub ultima_geracao: Option<Uuid>,
+    /// O SHA-256 do `apontamentos.md`; `None` se não havia.
+    pub apontamentos: Option<String>,
+}
+
 #[derive(Debug)]
 pub(super) struct Trabalho {
     pub id: Uuid,
@@ -140,9 +156,11 @@ pub(super) struct Trabalho {
     pub cancelado: Arc<AtomicBool>,
     /// Vezes seguidas em que a app morreu com este trabalho a correr.
     pub quedas: u32,
-    /// Os apontamentos estão a ser gerados, e a última geração da aula quando começaram.
-    pub a_gerar_desde: Option<Option<Uuid>>,
+    /// Há uma geração começada que não se sabe como acabou. Só se limpa quando se souber (ou ao cancelar).
+    pub a_gerar_desde: Option<Inicio>,
+    /// Trabalho feito que falta pôr no disco. Fica aqui até lá estar, falhe o que falhar.
     pub por_gravar: Option<PorGravar>,
+    pub por_guardar: Option<PorGuardar>,
 }
 
 impl Trabalho {
@@ -161,6 +179,7 @@ impl Trabalho {
             quedas: 0,
             a_gerar_desde: None,
             por_gravar: None,
+            por_guardar: None,
         };
         t.reiniciar();
         t
@@ -178,7 +197,6 @@ impl Trabalho {
         self.etapas = Default::default();
         self.corrida += 1;
         self.cancelado = Arc::default();
-        self.a_gerar_desde = None;
         if self.job.so_apontamentos {
             self.saltar(Etapa::Audio, None);
             self.saltar(Etapa::Transcricao, None);
@@ -246,6 +264,7 @@ impl Trabalho {
 
     pub fn cancelar(&mut self) {
         self.estado = EstadoJob::Cancelado;
+        self.a_gerar_desde = None;
         self.texto.clear();
         self.parar_etapas();
     }

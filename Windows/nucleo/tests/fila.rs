@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use uuid::Uuid;
 
 const NOTAS: &str = "# derivadas\n\nMatéria.";
@@ -522,6 +522,72 @@ fn cancelar_os_apontamentos_deixa_os_antigos() {
     assert!(!aula.join("apontamentos.anterior.md").exists());
 }
 
+/// Cancelar quando os apontamentos já estão a ser trocados chega tarde: ficaram feitos, e é isso que se mostra.
+#[test]
+fn cancelar_tarde_demais_mostra_que_ficou_feito() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever_transcricao(&aula);
+    c.s.claude.responder(resposta(NOTAS));
+    // A fila avisa a interface a meio da troca (o excerto da cadeira não se consegue apagar): é aí que se cancela.
+    escrever(&aula.join("sobre-aula.md/ocupado"), "uma pasta com este nome");
+    let fila: Arc<Mutex<Weak<Fila>>> = Arc::default();
+    let (da_fila, cancelados) = (fila.clone(), Arc::new(AtomicUsize::new(0)));
+    let n = cancelados.clone();
+    let f = Arc::new(Fila::nova(
+        c.ficheiro(),
+        c.s.clone(),
+        Box::new(move || {
+            let Some(f) = (n.load(SeqCst) == 0).then(|| da_fila.lock().unwrap().upgrade()).flatten() else { return };
+            let Some(j) = f.estado().into_iter().find(|j| j.avisos.iter().any(|a| a.contains("ficaram guardados"))) else { return };
+            n.fetch_add(1, SeqCst);
+            f.cancelar(j.id);
+            assert_eq!(f.estado()[0].estado, EstadoJob::Cancelado);
+        }),
+    ));
+    *fila.lock().unwrap() = Arc::downgrade(&f);
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    let v = esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!((cancelados.load(SeqCst), fase(&v, Etapa::Apontamentos)), (1, Fase::Concluida));
+    assert!(detalhe(&v, Etapa::Apontamentos).starts_with("subscrição"));
+    assert!(fs::read_to_string(aula.join("apontamentos.md")).unwrap().starts_with("# Aula 1 · Derivadas"));
+}
+
+/// Quem recebe o aviso pode usar a fila logo ali, seja qual for a thread.
+#[test]
+fn a_fila_usa_se_de_dentro_do_aviso_sem_prender() {
+    let c = Caso::novo();
+    let (a, b) = (c.aula(1), c.aula(2));
+    let fila: Arc<Mutex<Weak<Fila>>> = Arc::default();
+    let (da_fila, voltas) = (fila.clone(), Arc::new(AtomicUsize::new(0)));
+    let (n, outra) = (voltas.clone(), b.clone());
+    let f = Arc::new(Fila::nova(
+        c.ficheiro(),
+        c.s.clone(),
+        Box::new(move || {
+            // Cancelar também avisa: só nas primeiras voltas, para não ser um círculo.
+            if n.fetch_add(1, SeqCst) >= 6 {
+                return;
+            }
+            let Some(f) = da_fila.lock().unwrap().upgrade() else { return };
+            f.estado();
+            let id = f.juntar(job(&outra, false));
+            f.cancelar(id);
+        }),
+    ));
+    *fila.lock().unwrap() = Arc::downgrade(&f);
+    let (pronto, espera) = std::sync::mpsc::channel();
+    let dela = f.clone();
+    let fio = std::thread::spawn(move || {
+        dela.recuperar();
+        pronto.send(dela.juntar(job(&a, false))).unwrap();
+    });
+    let id = espera.recv_timeout(std::time::Duration::from_secs(60)).expect("a fila prendeu-se");
+    fio.join().unwrap();
+    esperar(&f, id, EstadoJob::Concluido);
+    ate("as voltas", || voltas.load(SeqCst) > 6);
+}
+
 // ---------------------------------------------------------------------------
 // O Claude que não está disponível
 // ---------------------------------------------------------------------------
@@ -700,9 +766,232 @@ fn os_apontamentos_que_ficaram_feitos_nao_se_geram_outra_vez() {
     drop(f);
     let f = c.fila_em(&copia);
     f.recuperar();
-    assert!(f.estado().is_empty());
+    let id = f.estado()[0].id;
+    assert!(esperar(&f, id, EstadoJob::Concluido).avisos.is_empty());
     assert_eq!(fs::read_to_string(aula.join("apontamentos.anterior.md")).unwrap(), "antigos");
     assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+    // Pedir de novo, já com a fila a saber como ficaram, gera como sempre.
+    c.s.claude.a_meio(|_, _| ());
+    c.s.claude.responder(resposta("# outra\n\nX"));
+    esperar(&f, f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1")), EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 2);
+}
+
+/// O mesmo, mas a app morreu entre o `apontamentos.md` e o `aula.json`: a geração não ficou registada, e os apontamentos já
+/// não são os que lá estavam ao começar.
+#[test]
+fn se_a_app_morreu_entre_os_apontamentos_e_o_aula_json_a_copia_dos_antigos_fica() {
+    for antigos in [Some("antigos"), None] {
+        let c = Caso::novo();
+        let aula = c.aula(1);
+        escrever_transcricao(&aula);
+        if let Some(a) = antigos {
+            escrever(&aula.join("apontamentos.md"), a);
+        }
+        c.s.claude.responder(resposta(NOTAS));
+        let (ficheiro, copia) = (c.ficheiro(), c.pasta.caminho("morreu.json"));
+        let (destino, meta_antes) = (copia.clone(), c.pasta.caminho("aula-antes.json"));
+        let (de, para) = (aula.join("aula.json"), meta_antes.clone());
+        c.s.claude.a_meio(move |_, _| {
+            fs::copy(&ficheiro, &destino).unwrap();
+            fs::copy(&de, &para).unwrap();
+        });
+        let f = c.fila();
+        esperar(&f, f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1")), EstadoJob::Concluido);
+        drop(f);
+        fs::copy(&meta_antes, aula.join("aula.json")).unwrap();
+        let novos = fs::read_to_string(aula.join("apontamentos.md")).unwrap();
+
+        // Com o disco das aulas desligado ao abrir, o que se sabia não se perde.
+        fs::rename(c.pasta.caminho("Aulas"), c.pasta.caminho("Desligado")).unwrap();
+        let f = c.fila_em(&copia);
+        f.recuperar();
+        let id = f.estado()[0].id;
+        esperar(&f, id, EstadoJob::Falhou);
+        drop(f);
+        fs::rename(c.pasta.caminho("Desligado"), c.pasta.caminho("Aulas")).unwrap();
+
+        let f = c.fila_em(&copia);
+        f.recuperar();
+        f.repetir(id);
+        let v = esperar(&f, id, EstadoJob::Concluido);
+        assert_eq!(v.avisos, ["Os apontamentos já tinham mudado; não se geraram outra vez."]);
+        assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+        assert_eq!(fs::read_to_string(aula.join("apontamentos.md")).unwrap(), novos);
+        assert_eq!(fs::read_to_string(aula.join("apontamentos.anterior.md")).ok().as_deref(), antigos);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Trabalho feito que não se conseguiu guardar
+// ---------------------------------------------------------------------------
+
+/// Uma resposta paga do Claude não se deita fora por um ficheiro que não se leu naquele momento.
+#[test]
+fn os_apontamentos_feitos_que_nao_se_guardaram_nao_se_voltam_a_pagar() {
+    for por_juntar in [false, true] {
+        let c = Caso::novo();
+        let aula = c.aula(1);
+        escrever_transcricao(&aula);
+        escrever(&aula.join("apontamentos.md"), "antigos");
+        nucleo::aula::completar_transcricao(&aula, &transcricao(&aula)).unwrap();
+        let boa = fs::read(aula.join("aula.json")).unwrap();
+        let mut g = resposta(NOTAS).unwrap();
+        g.geracao.truncada = true;
+        c.s.claude.responder(Ok(g));
+        let ficheiro = aula.join("aula.json");
+        c.s.claude.a_meio(move |_, _| fs::write(&ficheiro, "{").unwrap());
+        let f = c.fila();
+        let mut id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+        let v = esperar(&f, id, EstadoJob::Falhou);
+        assert!(v.erro.as_ref().unwrap().contains("Os apontamentos novos não se perderam"), "{v:?}");
+        assert_eq!(fs::read_to_string(aula.join("apontamentos.md")).unwrap(), "antigos");
+        assert_eq!(fs::read_to_string(aula.join("aula.json")).unwrap(), "{", "um aula.json que não se lê nunca se substitui");
+        // Ainda estragado: falha outra vez, sem os perder.
+        f.repetir(id);
+        ate("falhar outra vez", || vista(&f, id).estado == EstadoJob::Falhou);
+
+        fs::write(aula.join("aula.json"), &boa).unwrap();
+        // O Claude já nem está disponível: para guardar não faz falta.
+        *c.s.sem_claude.lock().unwrap() = Some(ErroClaude::NaoEncontrado);
+        if por_juntar {
+            id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+        } else {
+            f.repetir(id);
+        }
+        let v = esperar(&f, id, EstadoJob::Concluido);
+        assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+        assert!(fs::read_to_string(aula.join("apontamentos.md")).unwrap().starts_with("# Aula 1 · Derivadas"));
+        assert_eq!(fs::read_to_string(aula.join("apontamentos.anterior.md")).unwrap(), "antigos");
+        assert_eq!(meta(&aula).geracoes.len(), 1);
+        assert_eq!(v.avisos.len(), 1, "o aviso da resposta cortada continua lá: {:?}", v.avisos);
+    }
+}
+
+/// Se a aula tem outra transcrição, os apontamentos por guardar eram da antiga: geram-se de novo.
+#[test]
+fn apontamentos_por_guardar_de_outra_transcricao_nao_servem() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever_transcricao(&aula);
+    escrever(&aula.join("apontamentos.anterior.md/ocupado"), "não deixa guardar a cópia");
+    escrever(&aula.join("apontamentos.md"), "antigos");
+    c.s.claude.responder(resposta(NOTAS));
+    let f = c.fila();
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    esperar(&f, id, EstadoJob::Falhou);
+    fs::remove_dir_all(aula.join("apontamentos.anterior.md")).unwrap();
+    let outra = fs::read_to_string(aula.join("transcricao.json")).unwrap().replace("10:00:00Z", "11:00:00Z");
+    fs::write(aula.join("transcricao.json"), outra).unwrap();
+    c.s.claude.responder(resposta("# novas\n\nX"));
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert!(fs::read_to_string(aula.join("apontamentos.md")).unwrap().starts_with("# Aula 1 · Novas"));
+}
+
+/// O vídeo pode já não estar lá, e o trabalho pode ter sido pedido outra vez: a transcrição por gravar serve na mesma.
+#[test]
+fn a_transcricao_por_gravar_resiste_a_falhas_ao_video_em_falta_e_a_um_pedido_novo() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    let (aqui, fora) = (c.pasta.caminho("Aulas"), c.pasta.caminho("Desligado"));
+    let (de, para) = (aqui.clone(), fora.clone());
+    // O disco das aulas desliga-se enquanto se transcreve.
+    c.s.passo(move |_, _| {
+        fs::rename(&de, &para).unwrap();
+        Ok(vec![seg(0.0, 1.0, "Horas de trabalho.")])
+    });
+    let f = c.fila();
+    let id = f.juntar(job(&aula, false));
+    assert!(esperar(&f, id, EstadoJob::Falhou).erro.unwrap().contains("não se perdeu"));
+    // Repetir ainda sem o disco não a gasta.
+    f.repetir(id);
+    ate("falhar outra vez", || vista(&f, id).estado == EstadoJob::Falhou);
+    fs::rename(&fora, &aqui).unwrap();
+    fs::remove_file(c.pasta.caminho("v1.mp4")).unwrap();
+    let novo = f.juntar(job(&aula, false));
+    esperar(&f, novo, EstadoJob::Concluido);
+    assert_eq!(transcricao(&aula).segmentos[0].texto, "Horas de trabalho.");
+    assert_eq!(c.s.contas.pedidos.lock().unwrap().len(), 1);
+}
+
+/// Com outra língua, ou outro vídeo, a transcrição por gravar já não é a que se quer.
+#[test]
+fn a_transcricao_por_gravar_noutra_lingua_nao_serve() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever(&aula.join("transcricao.txt/ocupado"), "não deixa gravar");
+    let f = c.fila();
+    let id = f.juntar(job(&aula, false));
+    esperar(&f, id, EstadoJob::Falhou);
+    fs::remove_dir_all(aula.join("transcricao.txt")).unwrap();
+    escrever(&c.pasta.caminho("Aulas/Cálculo/cadeira.json"), r#"{"idioma":"fr"}"#);
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(transcricao(&aula).idioma, "fr");
+    assert_eq!(c.s.contas.pedidos.lock().unwrap().len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// O que chega do Mac enquanto se trabalha
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uma_transcricao_que_chega_entretanto_fica_e_usa_se() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    let destino = aula.clone();
+    c.s.passo(move |_, _| {
+        escrever_transcricao(&destino);
+        Ok(vec![seg(0.0, 1.0, "A daqui.")])
+    });
+    c.s.claude.responder(resposta(NOTAS));
+    let f = c.fila();
+    let v = esperar(&f, f.juntar(job(&aula, true)), EstadoJob::Concluido);
+    assert_eq!(transcricao(&aula).modelo, "do-mac");
+    assert_eq!(fs::read_to_string(aula.join("transcricao.txt")).unwrap(), "[00:00] La derivada.");
+    assert_eq!(fase(&v, Etapa::Transcricao), Fase::Saltada);
+
+    // Uma que está a meio de chegar também não se substitui, e a nossa não se perde.
+    let aula = c.aula(2);
+    let destino = aula.clone();
+    c.s.passo(move |_, _| {
+        escrever(&destino.join("transcricao.json"), "{\"a meio");
+        Ok(vec![seg(0.0, 1.0, "A daqui.")])
+    });
+    let id = f.juntar(job(&aula, false));
+    esperar(&f, id, EstadoJob::Falhou);
+    assert_eq!(fs::read_to_string(aula.join("transcricao.json")).unwrap(), "{\"a meio");
+    fs::remove_file(aula.join("transcricao.json")).unwrap();
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(transcricao(&aula).segmentos[0].texto, "A daqui.");
+    assert_eq!(c.s.contas.pedidos.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn apontamentos_com_guia_que_chegam_do_mac_entretanto_nao_se_trocam() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever_transcricao(&aula);
+    c.s.claude.responder(resposta(NOTAS));
+    let destino = aula.clone();
+    c.s.claude.a_meio(move |_, _| {
+        escrever(&destino.join("guia-aula.json"), "{}");
+        escrever(&destino.join("apontamentos.md"), "do Mac, com o guia");
+    });
+    let f = c.fila();
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    let erro = esperar(&f, id, EstadoJob::Falhou).erro.unwrap();
+    assert!(erro.contains("chegaram do Mac") && erro.contains("não se perderam"), "{erro}");
+    assert_eq!(fs::read_to_string(aula.join("apontamentos.md")).unwrap(), "do Mac, com o guia");
+    assert!(!aula.join("apontamentos.anterior.md").exists());
+    // Tirados os do Mac, repetir guarda os daqui sem os voltar a pagar.
+    fs::remove_file(aula.join("guia-aula.json")).unwrap();
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+    assert_eq!(fs::read_to_string(aula.join("apontamentos.anterior.md")).unwrap(), "do Mac, com o guia");
 }
 
 #[test]
@@ -770,6 +1059,31 @@ fn um_fila_json_que_nao_se_le_guarda_se_ao_lado() {
     c.fila().recuperar();
     assert_eq!(fs::read_to_string(c.pasta.caminho("Recap/fila.por-ler-2.json")).unwrap(), "outra vez");
     assert_eq!(fs::read_to_string(c.pasta.caminho("Recap/fila.por-ler.json")).unwrap(), "{\"jobs\": [estragado");
+}
+
+/// Um `fila.json` que não se lê nem se consegue pôr de lado não se substitui; assim que ele sair dali, volta-se a guardar.
+#[cfg(unix)]
+#[test]
+fn se_o_fila_json_que_nao_se_le_desaparecer_volta_se_a_guardar() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever(&c.ficheiro(), "{estragado");
+    let pasta = c.pasta.caminho("Recap");
+    let modo = |m| fs::set_permissions(&pasta, fs::Permissions::from_mode(m)).unwrap();
+    modo(0o555);
+    if fs::write(pasta.join("teste"), "").is_ok() {
+        modo(0o755);
+        return; // quem corre como administrador escreve em todo o lado
+    }
+    let f = c.fila();
+    assert!(f.recuperar()[0].contains("não se guarda enquanto"));
+    modo(0o755);
+    fs::remove_file(c.ficheiro()).unwrap();
+    let portao = c.s.prender_o_motor();
+    f.juntar(job(&aula, false));
+    portao.esperar_chegada();
+    assert_eq!(c.guardados(), ["Aula 1 aCorrer"]);
 }
 
 /// Juntar uma aula sem ter recuperado primeiro não pode gravar por cima do que lá estava.

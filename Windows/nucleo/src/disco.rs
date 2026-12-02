@@ -73,6 +73,23 @@ fn erro_de_leitura(e: io::Error) -> ErroDisco {
     }
 }
 
+/// Repete uma leitura enquanto o ficheiro não se deixar ler (um antivírus, a nuvem), até 5 vezes em 0,4 s. Os outros
+/// erros, e o ficheiro não existir, voltam logo.
+pub fn insistir<T>(ler: impl FnMut() -> Result<T, ErroDisco>) -> Result<T, ErroDisco> {
+    insistir_com(ler, &std::thread::sleep)
+}
+
+/// O mesmo, com a espera à vista (para os testes).
+pub fn insistir_com<T>(mut ler: impl FnMut() -> Result<T, ErroDisco>, esperar: &dyn Fn(Duration)) -> Result<T, ErroDisco> {
+    for _ in 1..TENTATIVAS {
+        match ler() {
+            Err(ErroDisco::PorLer(_)) => esperar(ESPERA),
+            r => return r,
+        }
+    }
+    ler()
+}
+
 /// Lê um ficheiro de texto (UTF-8; o que não for válido sai como `�`, como no Mac).
 pub fn ler_texto(caminho: &Path) -> Result<String, ErroDisco> {
     let dados = fs::read(caminho_fs(caminho)).map_err(erro_de_leitura)?;

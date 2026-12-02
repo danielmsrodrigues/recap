@@ -10,5 +10,5 @@ default-members = ["nucleo", "src-tauri"]
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+# Nunca `panic = "abort"`: a fila apanha os pânicos (`catch_unwind`) para um trabalho falhar sem deitar a app abaixo.
 strip = true

@@ -31,8 +31,9 @@ impl Motor for MotorProcesso {
     }
 }
 
-/// Os serviços da fila. Chamam-se todos da thread da fila (a `modelo` e a `agora` também com ela parada), nunca com
-/// nada trancado; as definições leem-se de novo em cada chamada, para valerem as de agora.
+/// Os serviços da fila. Nunca se chamam com trincos da fila na mão. Chamam-se da thread da fila, menos dois, que vêm
+/// também de quem usa a `Fila` (a interface): `biblioteca`, ao recuperar, e `agora`, antes de cada aviso. Esses têm de
+/// responder logo. As definições leem-se de novo em cada chamada, para valerem as de agora.
 pub trait Servicos: Send + Sync {
     fn biblioteca(&self) -> Biblioteca;
 
