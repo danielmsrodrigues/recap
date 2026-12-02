@@ -1020,6 +1020,8 @@ time {
   z-index: 10;
   inset: 0;
   display: grid;
+  /* Sem isto a linha cresce com o conteúdo e o `100%` de dentro deixa de ser o da janela: o rodapé ficava de fora. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: 16px;
   background: var(--veu);
