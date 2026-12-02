@@ -119,7 +119,18 @@ impl ContextoAula {
                     let caminho = pdf.caminho(&aula.pasta);
                     match fs::read(caminho_fs(&caminho)) {
                         Ok(dados) => {
-                            let n = paginas.paginas(&caminho).ok();
+                            // Sem a contagem o pedido não diz quantas páginas tem, mas o PDF vai; o motivo fica nos avisos.
+                            let n = match paginas.paginas(&caminho) {
+                                Ok(n) => Some(n),
+                                Err(e) => {
+                                    avisos.push(format!(
+                                        "Não foi possível contar as páginas do PDF dos slides \"{}\" ({}): {e}. O PDF vai para o Claude na mesma, sem o número de páginas (e pode estar protegido ou estragado: as imagens dos slides dele também podem faltar).",
+                                        pdf.titulo(),
+                                        pdf.ficheiro()
+                                    ));
+                                    None
+                                }
+                            };
                             pdfs.push(PdfComDados::novo(pdf, &dados, n));
                         }
                         Err(e) => avisos.push(format!(

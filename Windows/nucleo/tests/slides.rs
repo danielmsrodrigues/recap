@@ -159,7 +159,7 @@ fn cria_uma_imagem_por_pagina_a_1600_de_largura() {
     let p = Pasta::nova();
     let pdf = aula_com_pdf(&p, 1);
     let motor = Motor::com(3);
-    assert_eq!(garantir_paginas(&pdf, &p.0, &motor), Ok(3));
+    assert_eq!(garantir_paginas(&pdf, &p.0, &motor).unwrap().total, 3);
     assert_eq!(*motor.pedidos.borrow(), vec![(1, 1600), (2, 1600), (3, 1600)]);
     assert_eq!(fs::read(p.caminho("slides-pdf/pagina-03.jpg")).unwrap(), b"pagina 3");
     assert_eq!(nomes_na_pasta(&p.caminho("slides-pdf")), vec!["pagina-01.jpg", "pagina-02.jpg", "pagina-03.jpg"]);
@@ -169,9 +169,9 @@ fn cria_uma_imagem_por_pagina_a_1600_de_largura() {
 fn se_ja_existem_todas_nao_volta_a_desenhar() {
     let p = Pasta::nova();
     let pdf = aula_com_pdf(&p, 2);
-    assert_eq!(garantir_paginas(&pdf, &p.0, &Motor::com(2)), Ok(2));
+    assert_eq!(garantir_paginas(&pdf, &p.0, &Motor::com(2)).unwrap().total, 2);
     let motor = Motor::com(2);
-    assert_eq!(garantir_paginas(&pdf, &p.0, &motor), Ok(2));
+    assert_eq!(garantir_paginas(&pdf, &p.0, &motor).unwrap().total, 2);
     assert!(motor.pedidos.borrow().is_empty());
     assert!(p.caminho("slides-pdf-2/pagina-02.jpg").exists());
 }
@@ -183,18 +183,20 @@ fn so_refaz_as_que_faltam() {
     garantir_paginas(&pdf, &p.0, &Motor::com(3)).unwrap();
     fs::remove_file(p.caminho("slides-pdf/pagina-02.jpg")).unwrap();
     let motor = Motor::com(3);
-    assert_eq!(garantir_paginas(&pdf, &p.0, &motor), Ok(3));
+    assert_eq!(garantir_paginas(&pdf, &p.0, &motor).unwrap().total, 3);
     assert_eq!(*motor.pedidos.borrow(), vec![(2, 1600)]);
 }
 
 #[test]
-fn uma_pagina_que_falha_da_erro_e_nao_deixa_lixo() {
+fn uma_pagina_que_falha_fica_de_fora_e_as_outras_ficam() {
     let p = Pasta::nova();
     let pdf = aula_com_pdf(&p, 1);
     let motor = Motor { paginas: Ok(3), falha_na: Some(2), pedidos: RefCell::new(vec![]) };
-    let erro = garantir_paginas(&pdf, &p.0, &motor).unwrap_err();
-    assert!(erro.contains("página 2") && erro.contains("não se desenhou"), "{erro}");
-    assert!(nomes_na_pasta(&p.caminho("slides-pdf")).iter().all(|n| n.starts_with("pagina-")), "sem temporários");
+    let r = garantir_paginas(&pdf, &p.0, &motor).unwrap();
+    assert_eq!((r.total, r.em_falta.clone()), (3, vec![2]));
+    assert_eq!(r.avisos.len(), 1);
+    assert!(r.avisos[0].contains("página 2") && r.avisos[0].contains("não se desenhou"), "{:?}", r.avisos);
+    assert_eq!(nomes_na_pasta(&p.caminho("slides-pdf")), vec!["pagina-01.jpg", "pagina-03.jpg"], "sem temporários");
     // Um PDF que não abre: erro com o nome do PDF.
     let cifrado = Motor { paginas: Err("cifrado".into()), falha_na: None, pedidos: RefCell::new(vec![]) };
     let erro = garantir_paginas(&PdfProfessor { numero: 1, nome: Some("Tema 1.pdf".into()) }, &p.0, &cifrado).unwrap_err();
@@ -202,7 +204,20 @@ fn uma_pagina_que_falha_da_erro_e_nao_deixa_lixo() {
 }
 
 #[test]
-fn as_paginas_de_todos_os_pdfs_e_o_que_falha_so_fica_sem_imagens() {
+fn as_marcas_para_paginas_que_faltam_saem_e_as_outras_ficam() {
+    let p = Pasta::nova();
+    aula_com_pdf(&p, 1);
+    let motor = Motor { paginas: Ok(3), falha_na: Some(2), pedidos: RefCell::new(vec![]) };
+    let feito = garantir_paginas_de_todos(&p.0, &BTreeMap::new(), &motor);
+    assert_eq!(feito.paginas, HashMap::from([(1, 3)]));
+    assert_eq!(feito.avisos.len(), 1);
+    let imgs = feito.imagens(&[]);
+    let md = "a ![1](slide:1/1)\nb ![2](slide:1/2)\nc ![3](slide:1/3)\nfim";
+    assert_eq!(resolver(md, &imgs), "a ![1](slides-pdf/pagina-01.jpg)\nb c ![3](slides-pdf/pagina-03.jpg)\nfim");
+}
+
+#[test]
+fn as_paginas_de_todos_os_pdfs_e_uma_pagina_que_falha_so_fica_sem_imagem() {
     let p = Pasta::nova();
     aula_com_pdf(&p, 1);
     aula_com_pdf(&p, 3);
@@ -221,9 +236,9 @@ fn as_paginas_de_todos_os_pdfs_e_o_que_falha_so_fica_sem_imagens() {
         }
     }
     let mapa = garantir_paginas_de_todos(&p.0, &BTreeMap::new(), &Misto);
-    assert_eq!(mapa.paginas, HashMap::from([(1, 2)]));
+    assert_eq!(mapa.paginas, HashMap::from([(1, 2), (3, 4)]));
     assert_eq!(mapa.avisos.len(), 1);
-    assert!(mapa.avisos[0].contains("PDF 3"), "{:?}", mapa.avisos);
+    assert!(mapa.avisos[0].contains("PDF 3") && mapa.avisos[0].contains("página 2"), "{:?}", mapa.avisos);
     // O que se fez fica, e as páginas boas do que falhou não atrapalham.
     assert!(p.caminho("slides-pdf/pagina-02.jpg").exists());
 }
@@ -233,10 +248,10 @@ fn apagar_as_paginas_de_um_pdf_tira_so_a_pasta_dele() {
     let p = Pasta::nova();
     escrever(&p.caminho("slides-pdf-2/pagina-01.jpg"), "x");
     escrever(&p.caminho("slides-pdf/pagina-01.jpg"), "x");
-    apagar_paginas(&PdfProfessor { numero: 2, nome: None }, &p.0);
+    apagar_paginas(&PdfProfessor { numero: 2, nome: None }, &p.0).unwrap();
     assert!(!p.caminho("slides-pdf-2").exists());
     assert!(p.caminho("slides-pdf/pagina-01.jpg").exists());
-    apagar_paginas(&PdfProfessor { numero: 2, nome: None }, &p.0); // já não existe: não falha
+    apagar_paginas(&PdfProfessor { numero: 2, nome: None }, &p.0).unwrap(); // já não existe: não falha
 }
 
 // ---------------------------------------------------------------------------

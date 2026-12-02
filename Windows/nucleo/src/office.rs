@@ -14,10 +14,24 @@ use zip::ZipArchive;
 
 /// Bytes que se descomprimem, no máximo, de cada ficheiro dentro do zip.
 const TETO_POR_ENTRADA: u64 = 256 * 1024 * 1024;
-/// Caracteres que o texto partilhado de uma folha pode ocupar (as folhas só apontam para ele).
+/// Quantos textos partilhados, e quantos caracteres deles no total, se guardam (as folhas só apontam para eles).
 const TETO_PARTILHADOS: usize = 16 * 1024 * 1024;
+const TETO_NUMERO_PARTILHADOS: usize = 2_000_000;
 /// As colunas do Excel vão até XFD (16384): uma referência maior é lixo e pediria memória à toa.
 const MAXIMO_COLUNAS: usize = 16_384;
+
+/// Os tetos do texto partilhado de uma folha. O que passar fica de fora, e o resultado diz-se cortado.
+#[derive(Debug, Clone, Copy)]
+pub struct Teto {
+    pub partilhados: usize,
+    pub caracteres_partilhados: usize,
+}
+
+impl Default for Teto {
+    fn default() -> Self {
+        Teto { partilhados: TETO_NUMERO_PARTILHADOS, caracteres_partilhados: TETO_PARTILHADOS }
+    }
+}
 
 /// O texto lido e se ficou mais por ler (o limite chegou antes do fim).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +119,11 @@ fn percorrer(leitura: impl Read, mut ver: impl FnMut(Marca) -> bool) -> Result<(
                 for a in e.attributes().flatten() {
                     let chave = a.key.local_name().as_ref().to_string();
                     let valor = a.normalized_value(XmlVersion::default()).map(|v| v.into_owned()).unwrap_or_default();
+                    // Também com o prefixo (`r:id`), para distinguir de um `id` simples.
+                    let completa = a.key.as_ref().to_string();
+                    if completa != chave {
+                        atributos.push((completa, valor.clone()));
+                    }
                     atributos.push((chave, valor));
                 }
                 Marca::Abre(nome, atributos)
@@ -191,17 +210,54 @@ pub fn documento(dados: &[u8], maximo: usize) -> Result<Texto, String> {
     Ok(saida.pronta())
 }
 
+/// Os slides pela ordem da apresentação: a lista `sldIdLst` de `ppt/presentation.xml`, com os caminhos de
+/// `ppt/_rels/presentation.xml.rels`. `None` se um deles falta ou não se lê (ou a lista está vazia). O que não está
+/// na lista (um slide apagado que ficou no zip) não é um slide.
+fn slides_pela_apresentacao(zip: &mut Zip<'_>) -> Option<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+    percorrer(entrada(zip, "ppt/presentation.xml").ok()??, |m| {
+        if let Marca::Abre(nome, a) = m {
+            if nome == "sldId" {
+                if let Some((_, id)) = a.iter().find(|(k, _)| k.ends_with(":id")) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+        true
+    })
+    .ok()?;
+    let ligacoes = ligacoes(entrada(zip, "ppt/_rels/presentation.xml.rels").ok()??).ok()?;
+    let caminhos: Vec<String> = ids
+        .iter()
+        .filter_map(|id| ligacoes.get(id))
+        .map(|alvo| match alvo.strip_prefix('/') {
+            Some(sem) => sem.to_string(),
+            None => format!("ppt/{alvo}"),
+        })
+        .filter(|c| zip.by_name(c).is_ok())
+        .collect();
+    (!caminhos.is_empty()).then_some(caminhos)
+}
+
 pub fn apresentacao(dados: &[u8], maximo: usize) -> Result<Texto, String> {
     let mut zip = abrir(dados)?;
-    let mut slides: Vec<(u32, String)> = zip
-        .file_names()
-        .filter_map(|caminho| {
-            let caminho = caminho.ok()?;
-            let n = caminho.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?;
-            Some((n.parse::<u32>().ok()?, caminho.to_string()))
-        })
-        .collect();
-    slides.sort();
+    let slides: Vec<(u32, String)> = match slides_pela_apresentacao(&mut zip) {
+        // Numerados pela posição na apresentação.
+        Some(caminhos) => caminhos.into_iter().enumerate().map(|(i, c)| (i as u32 + 1, c)).collect(),
+        // Sem a lista, pelo número do ficheiro.
+        None => {
+            let mut por_ficheiro: Vec<(u32, String)> = zip
+                .file_names()
+                .filter_map(|caminho| {
+                    let caminho = caminho.ok()?;
+                    let n = caminho.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?;
+                    Some((n.parse::<u32>().ok()?, caminho.to_string()))
+                })
+                .collect();
+            por_ficheiro.sort();
+            por_ficheiro
+        }
+    };
     let mut saida = Saida::nova(maximo);
     for (i, (n, caminho)) in slides.iter().enumerate() {
         if i > 0 && !saida.juntar("\n\n") {
@@ -231,10 +287,14 @@ pub fn apresentacao(dados: &[u8], maximo: usize) -> Result<Texto, String> {
 
 /// Cada folha em CSV, com o nome por cima. Mostra os valores calculados das fórmulas, não as fórmulas.
 pub fn folha(dados: &[u8], maximo: usize) -> Result<Texto, String> {
+    folha_com_teto(dados, maximo, Teto::default())
+}
+
+pub fn folha_com_teto(dados: &[u8], maximo: usize, teto: Teto) -> Result<Texto, String> {
     let mut zip = abrir(dados)?;
-    let partilhados = match entrada(&mut zip, "xl/sharedStrings.xml")? {
-        Some(xml) => textos_partilhados(xml)?,
-        None => Vec::new(),
+    let (partilhados, partilhados_cortados) = match entrada(&mut zip, "xl/sharedStrings.xml")? {
+        Some(xml) => textos_partilhados(xml, teto)?,
+        None => (Vec::new(), false),
     };
     let livro = entrada(&mut zip, "xl/workbook.xml")?.ok_or("não encontrei xl/workbook.xml")?;
     let folhas = nomes_das_folhas(livro)?;
@@ -269,6 +329,8 @@ pub fn folha(dados: &[u8], maximo: usize) -> Result<Texto, String> {
             break;
         }
     }
+    // Textos que ficaram por ler: a folha pode ter células que apontam para eles.
+    saida.cortado |= partilhados_cortados;
     Ok(saida.pronta())
 }
 
@@ -307,9 +369,11 @@ fn ligacoes(xml: impl Read) -> Result<HashMap<String, String>, String> {
 }
 
 /// `xl/sharedStrings.xml`: o texto de cada `<si>`, juntando os pedaços com formatação diferente (e deixando de fora
-/// a fonética). Depois do teto, as que faltam ficam vazias.
-fn textos_partilhados(xml: impl Read) -> Result<Vec<String>, String> {
-    let (mut textos, mut atual, mut em_texto, mut fonetica, mut total) = (Vec::new(), String::new(), false, false, 0usize);
+/// a fonética). Passado o teto de quantos, pára-se; passado o de caracteres, os que faltam ficam vazios. O `bool` diz
+/// se alguma coisa ficou de fora.
+fn textos_partilhados(xml: impl Read, teto: Teto) -> Result<(Vec<String>, bool), String> {
+    let (mut textos, mut atual, mut em_texto, mut fonetica, mut total, mut cortados) =
+        (Vec::new(), String::new(), false, false, 0usize, false);
     percorrer(xml, |m| {
         match m {
             Marca::Abre(nome, _) => match nome.as_str() {
@@ -320,22 +384,31 @@ fn textos_partilhados(xml: impl Read) -> Result<Vec<String>, String> {
             },
             Marca::Fecha(nome) => match nome.as_str() {
                 "si" => {
+                    if textos.len() >= teto.partilhados {
+                        cortados = true;
+                        return false;
+                    }
                     total += atual.len();
-                    textos.push(if total > TETO_PARTILHADOS { String::new() } else { std::mem::take(&mut atual) });
+                    if total > teto.caracteres_partilhados {
+                        cortados = true;
+                        textos.push(String::new());
+                    } else {
+                        textos.push(std::mem::take(&mut atual));
+                    }
                 }
                 "t" => em_texto = false,
                 "rPh" => fonetica = false,
                 _ => {}
             },
             Marca::Texto(t) => {
-                if em_texto && atual.len() < TETO_PARTILHADOS {
+                if em_texto && atual.len() < teto.caracteres_partilhados {
                     atual.push_str(&t);
                 }
             }
         }
         true
     })?;
-    Ok(textos)
+    Ok((textos, cortados))
 }
 
 /// "C4" → 3 (as colunas começam em 1).
@@ -356,18 +429,42 @@ fn campo_csv(s: &str) -> String {
     }
 }
 
+/// Escreve a linha em `saida` (com as células vazias pelo meio preenchidas) e esvazia-a. `false` se o limite chegou.
+fn emitir_linha(linha: &mut Vec<(usize, String)>, escritas: &mut usize, saida: &mut Saida) -> bool {
+    let Some(ultima) = linha.iter().map(|(c, _)| *c).max() else { return true };
+    let mut campos = vec![String::new(); ultima];
+    for (c, t) in linha.drain(..) {
+        campos[c - 1] = campo_csv(&t);
+    }
+    if *escritas > 0 && !saida.juntar("\n") {
+        return false;
+    }
+    *escritas += 1;
+    saida.juntar(&campos.join(","))
+}
+
+/// Os primeiros `n` caracteres.
+fn primeiros(texto: &str, n: usize) -> String {
+    texto.chars().take(n).collect()
+}
+
 /// As linhas de uma folha, com as células vazias pelo meio preenchidas; as linhas vazias ficam de fora. Cada linha
-/// vai para `saida` assim que se lê, e pára-se quando o limite chega. Devolve quantas linhas se escreveram.
+/// vai para `saida` assim que se lê, e pára-se quando o limite chega, também a meio de uma linha: uma linha com
+/// milhões de células não pode ocupar mais memória do que o que ainda cabe no texto. Devolve quantas linhas se escreveram.
 fn linhas_da_folha(xml: impl Read, partilhados: &[String], saida: &mut Saida) -> Result<usize, String> {
     let mut linha: Vec<(usize, String)> = Vec::new();
     let (mut col, mut tipo, mut valor, mut em_valor) = (0usize, None::<String>, String::new(), false);
     let mut escritas = 0usize;
+    // Caracteres que a linha em curso já ocupa (e que ainda cabem no texto).
+    let (mut ocupa, mut cabe) = (0usize, 0usize);
     percorrer(xml, |m| {
         match m {
             Marca::Abre(nome, a) => match nome.as_str() {
                 "row" => {
                     linha.clear();
                     col = 0;
+                    ocupa = 0;
+                    cabe = saida.maximo - saida.caracteres;
                 }
                 "c" => {
                     col = a.iter().find(|(k, _)| k == "r").map(|(_, v)| coluna(v)).unwrap_or(col + 1);
@@ -380,34 +477,32 @@ fn linhas_da_folha(xml: impl Read, partilhados: &[String], saida: &mut Saida) ->
             Marca::Fecha(nome) => match nome.as_str() {
                 "v" | "t" => em_valor = false,
                 "c" => {
+                    // Nunca se guarda mais de uma linha cheia de cada texto.
                     let texto = match tipo.as_deref() {
-                        Some("s") => valor.parse::<usize>().ok().and_then(|i| partilhados.get(i)).cloned().unwrap_or_default(),
+                        Some("s") => valor.parse::<usize>().ok().and_then(|i| partilhados.get(i)).map(|t| primeiros(t, cabe + 1)).unwrap_or_default(),
                         Some("b") => (if valor == "1" { "TRUE" } else { "FALSE" }).to_string(),
-                        _ => std::mem::take(&mut valor),
+                        _ => primeiros(&valor, cabe + 1),
                     };
                     if !texto.is_empty() && col >= 1 && col <= MAXIMO_COLUNAS {
+                        ocupa += texto.chars().count() + 1;
                         linha.push((col, texto));
+                        if ocupa > cabe {
+                            // A linha já passa do que cabe: escreve-se o que há (o limite corta) e acaba-se aqui.
+                            emitir_linha(&mut linha, &mut escritas, saida);
+                            saida.cortado = true;
+                            return false;
+                        }
                     }
                 }
                 "row" => {
-                    if let Some(ultima) = linha.iter().map(|(c, _)| *c).max() {
-                        let mut campos = vec![String::new(); ultima];
-                        for (c, t) in linha.drain(..) {
-                            campos[c - 1] = campo_csv(&t);
-                        }
-                        if escritas > 0 && !saida.juntar("\n") {
-                            return false;
-                        }
-                        escritas += 1;
-                        if !saida.juntar(&campos.join(",")) {
-                            return false;
-                        }
+                    if !emitir_linha(&mut linha, &mut escritas, saida) {
+                        return false;
                     }
                 }
                 _ => {}
             },
             Marca::Texto(t) => {
-                if em_valor && valor.len() < 1_000_000 {
+                if em_valor && valor.len() <= cabe.saturating_mul(4).saturating_add(4) {
                     valor.push_str(&t);
                 }
             }

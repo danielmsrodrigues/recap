@@ -3,7 +3,7 @@
 mod comum;
 
 use chrono::{NaiveDate, Utc};
-use comum::swift::{self, exigir, literais};
+use comum::swift::{self, bloco_apos, literais};
 use comum::*;
 use nucleo::claude::Bloco;
 use nucleo::modelos::{Extra, IntervaloNaoPercebi, Segmento, Slide, Transcricao};
@@ -95,73 +95,123 @@ fn recarregar(p: &Pasta) -> (Aula, Cadeira) {
 // Iguais ao Mac
 // ---------------------------------------------------------------------------
 
-#[test]
-fn o_pedido_e_igual_ao_do_swift() {
-    let lits = literais(&swift::fonte("Apontamentos/Services/NotesGenerator.swift"));
-    let sem: &[&str] = &[];
+type Caso = (&'static str, &'static [&'static str], Vec<String>);
+
+fn casos() -> Vec<Caso> {
+    let v = |a: &[&str]| -> Vec<String> { a.iter().map(|s| s.to_string()).collect() };
     let imagem_ou_captura = format!("c.pdfsProfessor.isEmpty ? \"{}\" : \"{}\"", t::PALAVRA_IMAGEM[0], t::PALAVRA_CAPTURA_MARCA[0]);
     let slide_ou_captura = format!("c.pdfsProfessor.isEmpty ? \"{}\" : \"{}\"", t::PALAVRA_SLIDE[0], t::PALAVRA_CAPTURA[0]);
     let marcas = format!("marcas.joined(separator: \"{}\")", t::SEPARADOR_MARCAS[0]);
     let paginas = format!("p.paginas.map {{ \"{}\\($0){}\" }} ?? \"\"", t::PAGINAS_DO_PDF[0], t::PAGINAS_DO_PDF[1]);
     let data = "c.data.formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: \"pt_PT\")))";
-
-    let casos: Vec<(&str, &[&str], Vec<&str>)> = vec![
-        ("NotesGenerator.conteudo: o pedido", t::BASE, vec![]),
-        ("NotesGenerator.conteudo: a ficha no pedido", t::FICHA_NO_PEDIDO, vec![]),
-        ("NotesGenerator.conteudo: marca de um slide de PDF", t::MARCA_PDF, vec![]),
-        ("NotesGenerator.conteudo: marca de uma captura", t::MARCA_CAPTURA, vec![imagem_ou_captura.as_str()]),
-        ("NotesGenerator.conteudo: «imagem»", t::PALAVRA_IMAGEM, vec![]),
-        ("NotesGenerator.conteudo: «captura»", t::PALAVRA_CAPTURA_MARCA, vec![]),
-        ("NotesGenerator.conteudo: slides dentro dos apontamentos", t::SLIDES_INTRO, vec![marcas.as_str()]),
-        ("NotesGenerator.conteudo: separador das marcas", t::SEPARADOR_MARCAS, vec![]),
-        ("NotesGenerator.conteudo: preferir o PDF", t::SLIDES_PREFERE_PDF, vec![]),
-        ("NotesGenerator.conteudo: regras dos slides", t::SLIDES_REGRAS, vec![]),
-        ("NotesGenerator.conteudo: páginas dadas de cada PDF", t::SLIDES_PAGINAS_PDF, vec![]),
-        ("NotesGenerator.conteudo: outros materiais", t::MATERIAIS_NO_PEDIDO, vec![]),
-        ("NotesGenerator.conteudo: «Não percebi» com fim", t::NAO_PERCEBI_ATE, vec!["Timestamp.format(b.inicio)", "Timestamp.format($0)"]),
-        ("NotesGenerator.conteudo: «Não percebi» aberto", t::NAO_PERCEBI_DESDE, vec!["Timestamp.format(b.inicio)"]),
-        ("NotesGenerator.conteudo: separador dos bocados", t::NAO_PERCEBI_SEPARADOR, vec![]),
-        ("NotesGenerator.conteudo: o que o aluno não percebeu", t::NAO_PERCEBI, vec!["bocados"]),
+    vec![
+        ("NotesGenerator.conteudo: o pedido", t::BASE, v(&[])),
+        ("NotesGenerator.conteudo: a ficha no pedido", t::FICHA_NO_PEDIDO, v(&[])),
+        ("NotesGenerator.conteudo: marca de um slide de PDF", t::MARCA_PDF, v(&[])),
+        ("NotesGenerator.conteudo: marca de uma captura", t::MARCA_CAPTURA, vec![imagem_ou_captura]),
+        ("NotesGenerator.conteudo: «imagem»", t::PALAVRA_IMAGEM, v(&[])),
+        ("NotesGenerator.conteudo: «captura»", t::PALAVRA_CAPTURA_MARCA, v(&[])),
+        ("NotesGenerator.conteudo: slides dentro dos apontamentos", t::SLIDES_INTRO, vec![marcas]),
+        ("NotesGenerator.conteudo: separador das marcas", t::SEPARADOR_MARCAS, v(&[])),
+        ("NotesGenerator.conteudo: preferir o PDF", t::SLIDES_PREFERE_PDF, v(&[])),
+        ("NotesGenerator.conteudo: regras dos slides", t::SLIDES_REGRAS, v(&[])),
+        ("NotesGenerator.conteudo: páginas dadas de cada PDF", t::SLIDES_PAGINAS_PDF, v(&[])),
+        ("NotesGenerator.conteudo: outros materiais", t::MATERIAIS_NO_PEDIDO, v(&[])),
+        ("NotesGenerator.conteudo: «Não percebi» com fim", t::NAO_PERCEBI_ATE, v(&["Timestamp.format(b.inicio)", "Timestamp.format($0)"])),
+        ("NotesGenerator.conteudo: «Não percebi» aberto", t::NAO_PERCEBI_DESDE, v(&["Timestamp.format(b.inicio)"])),
+        ("NotesGenerator.conteudo: separador dos bocados", t::NAO_PERCEBI_SEPARADOR, v(&[])),
+        ("NotesGenerator.conteudo: o que o aluno não percebeu", t::NAO_PERCEBI, v(&["bocados"])),
         (
             "NotesGenerator.materiais: o cabeçalho",
             t::CABECALHO,
-            vec!["c.cadeira", "c.titulo", data, "Timestamp.duracao(c.transcricao.duracao)"],
+            vec!["c.cadeira".into(), "c.titulo".into(), data.into(), "Timestamp.duracao(c.transcricao.duracao)".into()],
         ),
-        ("NotesGenerator.materiais: o glossário", t::GLOSSARIO, vec!["glossario"]),
-        ("NotesGenerator.materiais: a ficha", t::FICHA, vec!["ficha"]),
-        ("NotesGenerator.materiais: um PDF", t::UM_PDF, vec![]),
-        ("NotesGenerator.materiais: vários PDFs", t::VARIOS_PDFS, vec!["c.pdfsProfessor.count"]),
-        ("NotesGenerator.materiais: pela transcrição", t::PELA_TRANSCRICAO, vec![]),
-        ("NotesGenerator.materiais: pela transcrição e pelas capturas", t::PELA_TRANSCRICAO_E_CAPTURAS, vec![]),
-        ("NotesGenerator.materiais: os PDFs do professor", t::PDFS_INTRO, vec!["quantos", "pelas"]),
-        ("NotesGenerator.materiais: o nome de um PDF", t::NOME_DO_PDF, vec!["p.pdf.titulo"]),
-        ("NotesGenerator.materiais: a linha de um PDF", t::PDF_LINHA, vec!["p.pdf.numero", "nome", paginas.as_str()]),
-        ("NotesGenerator.materiais: as páginas de um PDF", t::PAGINAS_DO_PDF, vec!["$0"]),
-        ("NotesGenerator.materiais: os outros materiais", t::MATERIAIS_INTRO, sem.to_vec()),
-        ("NotesGenerator.materiais: slides projetados", t::SLIDES_PROJETADOS, vec!["c.slides.count"]),
-        ("NotesGenerator.materiais: capturas do ecrã", t::CAPTURAS_DO_ECRA, vec!["c.slides.count"]),
+        ("NotesGenerator.materiais: o glossário", t::GLOSSARIO, v(&["glossario"])),
+        ("NotesGenerator.materiais: a ficha", t::FICHA, v(&["ficha"])),
+        ("NotesGenerator.materiais: um PDF", t::UM_PDF, v(&[])),
+        ("NotesGenerator.materiais: vários PDFs", t::VARIOS_PDFS, v(&["c.pdfsProfessor.count"])),
+        ("NotesGenerator.materiais: pela transcrição", t::PELA_TRANSCRICAO, v(&[])),
+        ("NotesGenerator.materiais: pela transcrição e pelas capturas", t::PELA_TRANSCRICAO_E_CAPTURAS, v(&[])),
+        ("NotesGenerator.materiais: os PDFs do professor", t::PDFS_INTRO, v(&["quantos", "pelas"])),
+        ("NotesGenerator.materiais: o nome de um PDF", t::NOME_DO_PDF, v(&["p.pdf.titulo"])),
+        ("NotesGenerator.materiais: a linha de um PDF", t::PDF_LINHA, vec!["p.pdf.numero".into(), "nome".into(), paginas]),
+        ("NotesGenerator.materiais: as páginas de um PDF", t::PAGINAS_DO_PDF, v(&["$0"])),
+        ("NotesGenerator.materiais: os outros materiais", t::MATERIAIS_INTRO, v(&[])),
+        ("NotesGenerator.materiais: slides projetados", t::SLIDES_PROJETADOS, v(&["c.slides.count"])),
+        ("NotesGenerator.materiais: capturas do ecrã", t::CAPTURAS_DO_ECRA, v(&["c.slides.count"])),
         (
             "NotesGenerator.materiais: a legenda de cada captura",
             t::LEGENDA,
-            vec!["Timestamp.format(s.slide.inicio)", slide_ou_captura.as_str(), "i + 1"],
+            vec!["Timestamp.format(s.slide.inicio)".into(), slide_ou_captura, "i + 1".into()],
         ),
-        ("NotesGenerator.materiais: «Slide»", t::PALAVRA_SLIDE, vec![]),
-        ("NotesGenerator.materiais: «Captura»", t::PALAVRA_CAPTURA, vec![]),
-        ("NotesGenerator.materiais: volta a aparecer", t::REAPARICOES_INICIO, vec![]),
-        ("NotesGenerator.materiais: um momento em que volta", t::REAPARICAO, vec!["Timestamp.format($0)"]),
-        ("NotesGenerator.materiais: separador dos momentos", t::REAPARICOES_SEPARADOR, vec![]),
-        ("NotesGenerator.materiais: fim dos momentos", t::REAPARICOES_FIM, vec![]),
-        ("NotesGenerator.materiais: com identificação de voz", t::VOZES_COM, vec![]),
-        ("NotesGenerator.materiais: sem identificação de voz", t::VOZES_SEM, vec![]),
+        ("NotesGenerator.materiais: «Slide»", t::PALAVRA_SLIDE, v(&[])),
+        ("NotesGenerator.materiais: «Captura»", t::PALAVRA_CAPTURA, v(&[])),
+        ("NotesGenerator.materiais: volta a aparecer", t::REAPARICOES_INICIO, v(&[])),
+        ("NotesGenerator.materiais: um momento em que volta", t::REAPARICAO, v(&["Timestamp.format($0)"])),
+        ("NotesGenerator.materiais: separador dos momentos", t::REAPARICOES_SEPARADOR, v(&[])),
+        ("NotesGenerator.materiais: fim dos momentos", t::REAPARICOES_FIM, v(&[])),
+        ("NotesGenerator.materiais: com identificação de voz", t::VOZES_COM, v(&[])),
+        ("NotesGenerator.materiais: sem identificação de voz", t::VOZES_SEM, v(&[])),
         (
             "NotesGenerator.materiais: a transcrição",
             t::TRANSCRICAO,
-            vec!["IdiomaAula(codigo: c.transcricao.idioma).nomeNoPrompt", "vozes", "c.transcricao.textoComTimestamps"],
+            v(&["IdiomaAula(codigo: c.transcricao.idioma).nomeNoPrompt", "vozes", "c.transcricao.textoComTimestamps"]),
         ),
-    ];
-    for (simbolo, pecas, exprs) in casos {
-        exigir(simbolo, &lits, pecas, &exprs);
+    ]
+}
+
+/// Os literais do Swift que não são texto do pedido (o Mac usa-os no código à volta).
+const ESTRUTURAIS: [&str; 3] = ["", "pt_PT", "image/jpeg"];
+
+/// Compara o pedido com o Swift: cada caso tem de existir tal e qual, e cada literal de `conteudo` e `materiais`
+/// tem de ter um caso (ou ser estrutural): uma frase acrescentada no Mac sem passar para o Rust é apanhada.
+fn conferir_pedido(fonte: &str) -> Result<(), String> {
+    let lits = literais(fonte);
+    let casos = casos();
+    for (simbolo, pecas, exprs) in &casos {
+        let exprs: Vec<&str> = exprs.iter().map(String::as_str).collect();
+        swift::verificar(simbolo, &lits, pecas, &exprs)?;
     }
+    for corpo in [bloco_apos(fonte, "static func conteudo(_ c: ContextoAula) -> [BlocoConteudo] {"), bloco_apos(fonte, "static func materiais(_ c: ContextoAula) -> [BlocoConteudo] {")] {
+        for l in literais(&corpo) {
+            let coberto = casos.iter().any(|(_, pecas, _)| l.pecas.iter().map(String::as_str).eq(pecas.iter().copied()))
+                || (l.exprs.is_empty() && ESTRUTURAIS.contains(&l.pecas[0].as_str()));
+            if !coberto {
+                return Err(format!(
+                    "NotesGenerator.swift, linha {}: o texto «{}» não está no Rust (pedido_textos.rs) nem é estrutural. Acrescenta-o ao pedido e a este teste.",
+                    l.linha,
+                    l.pecas.join("…")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn o_pedido_e_igual_ao_do_swift() {
+    if let Err(e) = conferir_pedido(&swift::fonte("Apontamentos/Services/NotesGenerator.swift")) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn o_verificador_apanha_o_que_se_acrescenta_ou_muda_no_swift() {
+    let fonte = swift::fonte("Apontamentos/Services/NotesGenerator.swift");
+    // Uma frase nova no pedido do Mac.
+    let ancora = "        if !c.naoPercebi.isEmpty {";
+    assert!(fonte.contains(ancora));
+    let com_frase = fonte.replacen(ancora, "        pedido += \"\\n\\nUma frase nova do Mac.\"\n        if !c.naoPercebi.isEmpty {", 1);
+    let erro = conferir_pedido(&com_frase).unwrap_err();
+    assert!(erro.contains("Uma frase nova do Mac.") && erro.contains("linha"), "{erro}");
+    // Uma frase nova no cabeçalho do material.
+    let com_outra = fonte.replacen("        var blocos: [BlocoConteudo] = [.texto(cabecalho)]", "        blocos.append(.texto(\"Outra frase.\"))\n        var blocos: [BlocoConteudo] = [.texto(cabecalho)]", 1);
+    assert!(conferir_pedido(&com_outra).unwrap_err().contains("Outra frase."));
+    // Uma letra mudada num texto que já existe.
+    let mudada = fonte.replacen("seguindo as instruções.", "seguindo as instruçoes.", 1);
+    assert!(conferir_pedido(&mudada).unwrap_err().contains("instruçoes"));
+    // E o original passa.
+    conferir_pedido(&fonte).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -406,7 +456,8 @@ fn carregar_junta_os_pdfs_pelo_numero_com_o_nome_e_as_paginas() {
     motor.paginas.insert("slides-professor-10.pdf".into(), Ok(2));
     let c = ContextoAula::carregar(&aula, &cadeira, transcricao(&[(0.0, 5.0, "Hola", None)]), &motor);
 
-    assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+    assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
+    assert!(c.avisos[0].contains("Tema 2") && c.avisos[0].contains("PDF cifrado") && c.avisos[0].contains("páginas"), "{:?}", c.avisos);
     let numeros: Vec<u32> = c.pdfs_professor.iter().map(|p| p.pdf.numero).collect();
     assert_eq!(numeros, vec![1, 2, 10]);
     assert_eq!(c.pdfs_professor[1].pdf.nome.as_deref(), Some("Tema 2.pdf"));

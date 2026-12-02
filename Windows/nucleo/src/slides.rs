@@ -5,7 +5,7 @@
 //! Desenhar as páginas dos PDFs é do sistema (no Windows, `Windows.Data.Pdf`, em `src-tauri/src/plataforma/pdf.rs`):
 //! aqui só se pede, pelo `PaginasPdf`, e se guardam as imagens.
 
-use crate::disco::{criar_pastas, existe, gravar_bytes};
+use crate::disco::{caminho_fs, criar_pastas, existe, gravar_bytes, ErroDisco};
 use crate::modelos::Slide;
 use crate::pdfs::{pdfs_professor, PdfProfessor};
 use std::collections::{BTreeMap, HashMap};
@@ -168,36 +168,68 @@ fn marca_em(c: &[char], i: usize) -> Option<Marca> {
 // Imagens das páginas
 // ---------------------------------------------------------------------------
 
-/// As imagens das páginas de um PDF, na pasta dele. Só desenha as que faltam (apagar a pasta obriga a refazer).
-/// Devolve o número de páginas.
-pub fn garantir_paginas(pdf: &PdfProfessor, aula: &Path, motor: &dyn PaginasPdf) -> Result<u32, String> {
-    let ficheiro = pdf.caminho(aula);
-    let total = motor.paginas(&ficheiro).map_err(|e| format!("Não foi possível abrir o PDF dos slides {}: {e}", pdf.titulo()))?;
-    let destino = aula.join(pdf.pasta_paginas());
-    let em_falta: Vec<u32> = (1..=total).filter(|&n| !existe(&destino.join(nome_pagina(n)))).collect();
-    if em_falta.is_empty() {
-        return Ok(total);
-    }
-    criar_pastas(&destino).map_err(|e| format!("Não foi possível criar a pasta das páginas do PDF {}: {e}", pdf.titulo()))?;
-    for n in em_falta {
-        let jpeg = motor
-            .imagem(&ficheiro, n, LARGURA_PAGINA)
-            .map_err(|e| format!("Não foi possível desenhar a página {n} do PDF {}: {e}", pdf.titulo()))?;
-        gravar_bytes(&destino.join(nome_pagina(n)), &jpeg)
-            .map_err(|e| format!("Não foi possível guardar a página {n} do PDF {}: {e}", pdf.titulo()))?;
-    }
-    Ok(total)
-}
-
-/// O que se conseguiu: o número de páginas de cada PDF (pelo número do PDF) e o que correu mal.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct PaginasGarantidas {
-    pub paginas: HashMap<u32, u32>,
+/// O que se fez com as páginas de um PDF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaginasDoPdf {
+    pub total: u32,
+    /// As páginas que não se conseguiu desenhar (ou guardar): ficam de fora das imagens, as outras seguem.
+    pub em_falta: Vec<u32>,
     pub avisos: Vec<String>,
 }
 
+/// As imagens das páginas de um PDF, na pasta dele. Só desenha as que faltam (apagar a pasta obriga a refazer).
+/// Uma página que não se desenha não deita fora as outras: fica em `em_falta`, com um aviso. Só é erro o PDF não abrir
+/// ou a pasta não se poder criar.
+pub fn garantir_paginas(pdf: &PdfProfessor, aula: &Path, motor: &dyn PaginasPdf) -> Result<PaginasDoPdf, String> {
+    let ficheiro = pdf.caminho(aula);
+    let total = motor.paginas(&ficheiro).map_err(|e| format!("Não foi possível abrir o PDF dos slides {}: {e}", pdf.titulo()))?;
+    let destino = aula.join(pdf.pasta_paginas());
+    let faltam: Vec<u32> = (1..=total).filter(|&n| !existe(&destino.join(nome_pagina(n)))).collect();
+    let mut feito = PaginasDoPdf { total, em_falta: Vec::new(), avisos: Vec::new() };
+    if faltam.is_empty() {
+        return Ok(feito);
+    }
+    criar_pastas(&destino).map_err(|e| format!("Não foi possível criar a pasta das páginas do PDF {}: {e}", pdf.titulo()))?;
+    for n in faltam {
+        let guardada = motor
+            .imagem(&ficheiro, n, LARGURA_PAGINA)
+            .map_err(|e| format!("Não foi possível desenhar a página {n} do PDF {}: {e}", pdf.titulo()))
+            .and_then(|jpeg| {
+                gravar_bytes(&destino.join(nome_pagina(n)), &jpeg)
+                    .map_err(|e| format!("Não foi possível guardar a página {n} do PDF {}: {e}", pdf.titulo()))
+            });
+        if let Err(aviso) = guardada {
+            feito.em_falta.push(n);
+            feito.avisos.push(aviso);
+        }
+    }
+    Ok(feito)
+}
+
+/// O que se conseguiu: o número de páginas de cada PDF (pelo número do PDF), as que faltam e o que correu mal.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PaginasGarantidas {
+    pub paginas: HashMap<u32, u32>,
+    pub em_falta: HashMap<u32, Vec<u32>>,
+    pub avisos: Vec<String>,
+}
+
+impl PaginasGarantidas {
+    /// O mapa das imagens para `resolver`, sem as páginas que não se desenharam: uma marca para elas sai do texto.
+    pub fn imagens(&self, capturas: &[Slide]) -> HashMap<Referencia, String> {
+        let mut mapa = imagens(&self.paginas, capturas);
+        for (&pdf, faltam) in &self.em_falta {
+            for &n in faltam {
+                mapa.remove(&Referencia { pdf: Some(pdf), numero: n });
+            }
+        }
+        mapa
+    }
+}
+
 /// As imagens de todos os PDFs da aula, sem falhar: sem imagens os apontamentos fazem-se na mesma, só sem esses
-/// slides. Um PDF que não se conseguiu desenhar fica de fora do mapa e com um aviso.
+/// slides. Um PDF que não abre fica de fora do mapa e com um aviso; um que abre mas tem páginas que não se desenham
+/// fica, só sem essas páginas.
 pub fn garantir_paginas_de_todos(aula: &Path, nomes: &BTreeMap<String, String>, motor: &dyn PaginasPdf) -> PaginasGarantidas {
     let mut feito = PaginasGarantidas::default();
     let pdfs = match pdfs_professor(aula, nomes) {
@@ -209,8 +241,12 @@ pub fn garantir_paginas_de_todos(aula: &Path, nomes: &BTreeMap<String, String>, 
     };
     for pdf in pdfs {
         match garantir_paginas(&pdf, aula, motor) {
-            Ok(total) => {
-                feito.paginas.insert(pdf.numero, total);
+            Ok(r) => {
+                feito.paginas.insert(pdf.numero, r.total);
+                if !r.em_falta.is_empty() {
+                    feito.em_falta.insert(pdf.numero, r.em_falta);
+                }
+                feito.avisos.extend(r.avisos);
             }
             Err(e) => feito.avisos.push(e),
         }
@@ -219,7 +255,11 @@ pub fn garantir_paginas_de_todos(aula: &Path, nomes: &BTreeMap<String, String>, 
 }
 
 /// Apaga as imagens das páginas de um PDF (o PDF foi removido ou trocado): refazem-se do PDF quando for preciso.
-pub fn apagar_paginas(pdf: &PdfProfessor, aula: &Path) {
-    let pasta = crate::disco::caminho_fs(&aula.join(pdf.pasta_paginas()));
-    let _ = std::fs::remove_dir_all(pasta);
+/// Se não se conseguem apagar é erro: páginas velhas ao lado de um PDF novo seriam páginas trocadas.
+pub fn apagar_paginas(pdf: &PdfProfessor, aula: &Path) -> Result<(), ErroDisco> {
+    match std::fs::remove_dir_all(caminho_fs(&aula.join(pdf.pasta_paginas()))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ErroDisco::Escrita(e.to_string())),
+    }
 }

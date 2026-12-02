@@ -286,31 +286,37 @@ pub fn entre(fonte: &str, de: &str, ate: &str) -> String {
 /// estas expressões nas interpolações. As expressões servem de alarme: se o Swift passar a pôr outra coisa entre os
 /// bocados, o texto pode continuar igual e o pedido já não ser.
 pub fn exigir(simbolo: &str, literais: &[Literal], pecas: &[&str], exprs: &[&str]) {
+    if let Err(e) = verificar(simbolo, literais, pecas, exprs) {
+        panic!("{e}");
+    }
+}
+
+/// O mesmo, devolvendo a mensagem em vez de falhar (para se poder testar o próprio verificador).
+pub fn verificar(simbolo: &str, literais: &[Literal], pecas: &[&str], exprs: &[&str]) -> Result<(), String> {
     let mesmos = |l: &&Literal| l.pecas.iter().map(String::as_str).eq(pecas.iter().copied());
-    if let Some(l) = literais.iter().filter(mesmos).find(|l| l.exprs.iter().map(String::as_str).eq(exprs.iter().copied())) {
-        let _ = l;
-        return;
+    if literais.iter().filter(mesmos).any(|l| l.exprs.iter().map(String::as_str).eq(exprs.iter().copied())) {
+        return Ok(());
     }
     if let Some(l) = literais.iter().find(mesmos) {
-        panic!(
+        return Err(format!(
             "{simbolo} (Swift, linha {}): o texto é o mesmo mas as interpolações mudaram. Swift: {:?}; esperadas: {:?}. \
              Vê se o Rust ainda monta o pedido da mesma maneira.",
             l.linha, l.exprs, exprs
-        );
+        ));
     }
     let rust = pecas.join("\u{2},");
     let melhor = literais
         .iter()
         .filter(|l| l.exprs.len() + 1 == pecas.len())
         .max_by_key(|l| l.pecas.join("\u{2},").chars().zip(rust.chars()).take_while(|(a, b)| a == b).count());
-    match melhor {
-        Some(l) => panic!(
+    Err(match melhor {
+        Some(l) => format!(
             "{simbolo} (Swift, linha {}) mudou: {}. Muda também o texto no Rust.",
             l.linha,
             diferenca(&rust, &l.pecas.join("\u{2},"))
         ),
-        None => panic!("{simbolo}: não há nenhum texto no Swift com {} interpolações. Foi apagado ou mudou de forma?", pecas.len() - 1),
-    }
+        None => format!("{simbolo}: não há nenhum texto no Swift com {} interpolações. Foi apagado ou mudou de forma?", pecas.len() - 1),
+    })
 }
 
 /// O mesmo para uma lista de textos sem interpolações, pela ordem em que aparecem.

@@ -31,6 +31,8 @@ pub enum ErroDisco {
     Json(String),
     /// A escrita falhou; o ficheiro que lá estava ficou como estava.
     Escrita(String),
+    /// Já existe um ficheiro com esse nome (e não se lhe tocou).
+    JaExiste,
 }
 
 impl fmt::Display for ErroDisco {
@@ -40,6 +42,7 @@ impl fmt::Display for ErroDisco {
             ErroDisco::PorLer(m) => write!(f, "não se consegue ler o ficheiro: {m}"),
             ErroDisco::Json(m) => write!(f, "o ficheiro não tem o formato esperado: {m}"),
             ErroDisco::Escrita(m) => write!(f, "não se conseguiu gravar o ficheiro: {m}"),
+            ErroDisco::JaExiste => write!(f, "já existe um ficheiro com esse nome"),
         }
     }
 }
@@ -103,6 +106,36 @@ pub fn gravar_bytes(destino: &Path, dados: &[u8]) -> Result<(), ErroDisco> {
     // O temporário e a troca partem do destino já com o prefixo dos caminhos longos.
     let destino = caminho_fs(destino);
     gravar_bytes_com(&destino, dados, &escrever_temporario, &|de, para| fs::rename(de, para), &std::thread::sleep)
+}
+
+/// Grava um ficheiro que ainda não existe, sem nunca substituir um que lá esteja (`ErroDisco::JaExiste`). Escreve
+/// num temporário e liga-o ao destino com uma ligação rígida, que falha se o nome existir; onde o sistema de
+/// ficheiros não a tem, cria o destino diretamente com `create_new`. A data de criação é a de agora.
+pub fn gravar_bytes_novo(destino: &Path, dados: &[u8]) -> Result<(), ErroDisco> {
+    let destino = caminho_fs(destino);
+    let temporario = nome_temporario(&destino);
+    escrever_temporario(&temporario, dados).map_err(|e| {
+        let _ = fs::remove_file(&temporario);
+        ErroDisco::Escrita(e.to_string())
+    })?;
+    let ligado = fs::hard_link(&temporario, &destino);
+    let _ = fs::remove_file(&temporario);
+    match ligado {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(ErroDisco::JaExiste),
+        Err(_) => {
+            let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&destino) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(ErroDisco::JaExiste),
+                Err(e) => return Err(ErroDisco::Escrita(e.to_string())),
+            };
+            f.write_all(dados).and_then(|_| f.sync_all()).map_err(|e| {
+                drop(f);
+                let _ = fs::remove_file(&destino);
+                ErroDisco::Escrita(e.to_string())
+            })
+        }
+    }
 }
 
 /// O mesmo, com os passos à vista para se poderem testar falhas sem esperar nem depender do sistema:

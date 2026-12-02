@@ -183,10 +183,17 @@ pub fn juntar_pdf(origem: &Path, aula: &Path) -> Result<u32, ErroAnexo> {
     let numero = existentes.iter().map(|p| p.numero).max().unwrap_or(0) + 1;
     let pdf = PdfProfessor { numero, nome: Some(nome_original.clone()) };
     let dados = fs::read(caminho_fs(origem)).map_err(|_| ErroAnexo::NaoLido(nome_original.clone()))?;
-    // Um ficheiro novo, não uma cópia; e as páginas de um PDF removido que tinha este número já não correspondem.
-    apagar_paginas(&pdf, aula);
+    // Um ficheiro novo, não uma cópia. Depois de o PDF estar guardado, apagam-se as páginas de um PDF removido que tinha
+    // este número: se não se conseguir, desfaz-se tudo (páginas velhas ao lado do PDF novo seriam páginas trocadas).
     let destino = pdf.caminho(aula);
     gravar_bytes(&destino, &dados)?;
+    if let Err(e) = apagar_paginas(&pdf, aula) {
+        let _ = fs::remove_file(caminho_fs(&destino));
+        return Err(ErroAnexo::Falhou(format!(
+            "Não foi possível apagar as imagens antigas das páginas do PDF {numero} ({e}); o PDF \"{}\" não foi juntado. Fecha o que as esteja a usar e tenta de novo.",
+            pdf.titulo()
+        )));
+    }
     if let Some(mut meta) = meta {
         meta.nomes_pdfs.get_or_insert_with(BTreeMap::new).insert(pdf.ficheiro(), nome_original);
         if let Err(e) = gravar(&ficheiro_meta, &Documento::novo(meta)) {

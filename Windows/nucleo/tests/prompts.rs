@@ -4,7 +4,7 @@ mod comum;
 
 use comum::swift::{self, bloco_apos, entre, exigir, exigir_lista, literais, Literal};
 use nucleo::lingua::*;
-use nucleo::prompts::{aplicar, frase, SISTEMA_EXERCICIOS, SISTEMA_EXPLICACOES, SISTEMA_NOTAS, SISTEMA_PERGUNTAS};
+use nucleo::prompts::{aplicar, frase, FRASE_COM_CONTEXTO, FRASE_GENERICA, SISTEMA_EXERCICIOS, SISTEMA_EXPLICACOES, SISTEMA_NOTAS, SISTEMA_PERGUNTAS};
 use nucleo::transcricao::IdiomaAula;
 
 const ESTUDO: &str = "Apontamentos/Services/Estudo.swift";
@@ -233,4 +233,16 @@ fn rotulos_e_titulos() {
     assert!(en.ends_with(". Os outros (Teorema, Propriedade, Fácil/Médio/Difícil, as secções da ficha…) traduzem-se da mesma maneira."));
     assert_eq!(LinguaApontamentos::de_texto("pt-BR"), Some(LinguaApontamentos::PtBR));
     assert_eq!(LinguaApontamentos::de_texto("fr"), None);
+}
+
+#[test]
+fn a_frase_do_curso_e_igual_a_do_swift() {
+    let fonte = swift::fonte(IDIOMA);
+    let lits = literais(&bloco_apos(&fonte, "static func frase(_ contexto: String) -> String {"));
+    exigir("ContextoCurso.frase (sem contexto)", &lits, &[FRASE_GENERICA], &[]);
+    exigir("ContextoCurso.frase (com contexto)", &lits, FRASE_COM_CONTEXTO, &["c"]);
+    for marca in ["{{contexto}}", "{{idioma}}", "{{lingua_apontamentos}}", "{{regras_lingua}}", "{{seccao_glossario}}"] {
+        let aplicar = literais(&bloco_apos(&fonte, "static func aplicar("));
+        exigir("ContextoCurso.aplicar (marca)", &aplicar, &[marca], &[]);
+    }
 }

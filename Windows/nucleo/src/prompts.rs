@@ -7,6 +7,7 @@
 //! `{{lingua_apontamentos}}`, `{{regras_lingua}}` e `{{seccao_glossario}}`.
 
 use crate::lingua::LinguaApontamentos;
+use crate::texto::montar;
 use crate::transcricao::IdiomaAula;
 
 /// O prompt dos apontamentos (`PromptStore.original`, de `Apontamentos/Resources/prompt_sistema_default.md`).
@@ -125,8 +126,12 @@ pub fn aplicar(texto: &str, idioma: IdiomaAula, contexto: &str, apontamentos: Li
 pub fn frase(contexto: &str) -> String {
     let c = contexto.trim().trim_matches('.');
     if c.is_empty() {
-        "As aulas são de um curso universitário.".to_string()
+        FRASE_GENERICA.to_string()
     } else {
-        format!("As aulas são de {c}.")
+        montar(FRASE_COM_CONTEXTO, &[c])
     }
 }
+
+/// `ContextoCurso.frase`: sem nada escrito, e com o que o utilizador escreveu (os bocados à volta dele).
+pub const FRASE_GENERICA: &str = "As aulas são de um curso universitário.";
+pub const FRASE_COM_CONTEXTO: &[&str] = &["As aulas são de ", "."];

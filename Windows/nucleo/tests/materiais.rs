@@ -769,3 +769,152 @@ fn uma_pagina_em_png_passa_a_jpeg_sem_mudar_de_tamanho() {
     assert!(r > 250 && g > 250 && b > 250, "o fundo transparente fica branco");
     assert!(anexos::imagem_para_jpeg(b"nao e uma imagem", 80).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Ronda 1 de correções
+// ---------------------------------------------------------------------------
+
+fn crc32(dados: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in dados {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+/// Um PNG de poucos bytes que diz ter `largura` × `altura` (RGBA, 8 bits): só o cabeçalho é verdadeiro.
+fn png_que_mente(largura: u32, altura: u32) -> Vec<u8> {
+    fn bloco(tipo: &[u8; 4], dados: &[u8]) -> Vec<u8> {
+        let mut b = (dados.len() as u32).to_be_bytes().to_vec();
+        let mut miolo = tipo.to_vec();
+        miolo.extend(dados);
+        b.extend(&miolo);
+        b.extend(crc32(&miolo).to_be_bytes());
+        b
+    }
+    let mut ihdr = largura.to_be_bytes().to_vec();
+    ihdr.extend(altura.to_be_bytes());
+    ihdr.extend([8, 6, 0, 0, 0]);
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend(bloco(b"IHDR", &ihdr));
+    png.extend(bloco(b"IDAT", &[0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]));
+    png.extend(bloco(b"IEND", &[]));
+    png
+}
+
+#[test]
+fn uma_imagem_com_pixeis_a_mais_e_recusada_antes_de_se_descodificar() {
+    let p = Pasta::nova();
+    let aula = p.caminho("aula");
+    let origem = bytes("Enorme.png", &png_que_mente(25_000, 25_000), &p);
+    assert!(origem.metadata().unwrap().len() < 200);
+    let erro = anexos::juntar(&origem, &aula, anexos::PASTA).unwrap_err();
+    assert!(matches!(erro, ErroAnexo::ImagemGrandeDemais { .. }), "{erro:?}");
+    let msg = erro.to_string();
+    assert!(msg.contains("\"Enorme.png\"") && msg.contains("píxeis") && msg.contains("25000"), "{msg}");
+    assert!(!aula.join("anexos-chat/Enorme.jpg").exists());
+}
+
+fn sheet_zip(partilhadas: &[String], folha: &str) -> Vec<u8> {
+    let si: String = partilhadas.iter().map(|t| format!("<si><t>{t}</t></si>")).collect();
+    zip(&[
+        ("xl/workbook.xml", r#"<workbook xmlns:r="x"><sheets><sheet name="A" r:id="rId1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/sharedStrings.xml", &format!("<sst>{si}</sst>")),
+        ("xl/worksheets/sheet1.xml", folha),
+    ])
+}
+
+#[test]
+fn uma_linha_enorme_nao_enche_a_memoria_e_fica_cortada() {
+    let texto = "y".repeat(200);
+    let celulas: String = (0..20_000).map(|_| r#"<c t="s"><v>0</v></c>"#).collect();
+    let z = sheet_zip(&[texto], &format!("<worksheet><sheetData><row>{celulas}</row></sheetData></worksheet>"));
+    let t = office::folha(&z, 500).unwrap();
+    assert!(t.cortado);
+    assert!(t.texto.chars().count() <= 500, "{}", t.texto.chars().count());
+    assert!(t.texto.contains("yyyy"));
+}
+
+#[test]
+fn os_textos_partilhados_tem_teto_de_numero_e_de_caracteres_e_o_corte_diz_se() {
+    let muitas: Vec<String> = (0..50).map(|i| format!("t{i}")).collect();
+    let folha = r#"<worksheet><sheetData><row><c r="A1" t="s"><v>3</v></c><c r="B1" t="s"><v>40</v></c></row></sheetData></worksheet>"#;
+    let z = sheet_zip(&muitas, folha);
+    let livre = office::folha(&z, 1000).unwrap();
+    assert_eq!((livre.cortado, livre.texto.as_str()), (false, "## Folha \"A\"\nt3,t40"));
+    let por_numero = office::folha_com_teto(&z, 1000, office::Teto { partilhados: 10, caracteres_partilhados: 1_000_000 }).unwrap();
+    assert!(por_numero.cortado);
+    assert_eq!(por_numero.texto, "## Folha \"A\"\nt3");
+    let compridas: Vec<String> = (0..5).map(|_| "z".repeat(100)).collect();
+    let z = sheet_zip(&compridas, r#"<worksheet><sheetData><row><c t="s"><v>4</v></c></row></sheetData></worksheet>"#);
+    let por_caracteres = office::folha_com_teto(&z, 1000, office::Teto { partilhados: 1000, caracteres_partilhados: 250 }).unwrap();
+    assert!(por_caracteres.cortado);
+}
+
+#[test]
+fn a_ordem_dos_slides_vem_do_presentation_xml() {
+    let slide = |t: &str| format!(r#"<p:sld xmlns:a="a"><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>"#);
+    let z = zip(&[
+        (
+            "ppt/presentation.xml",
+            r#"<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst><p:sldId id="256" r:id="rId7"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst></p:presentation>"#,
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            r#"<Relationships><Relationship Id="rId3" Target="slides/slide10.xml"/><Relationship Id="rId7" Target="slides/slide2.xml"/><Relationship Id="rId9" Target="slides/slide1.xml"/></Relationships>"#,
+        ),
+        ("ppt/slides/slide1.xml", &slide("Órfão")),
+        ("ppt/slides/slide2.xml", &slide("Primeiro")),
+        ("ppt/slides/slide10.xml", &slide("Segundo")),
+    ]);
+    assert_eq!(office::apresentacao(&z, 1000).unwrap().texto, "## Slide 1\nPrimeiro\n\n## Slide 2\nSegundo");
+    // Sem a lista, volta ao número do ficheiro.
+    let sem = zip(&[("ppt/slides/slide2.xml", &slide("B")), ("ppt/slides/slide1.xml", &slide("A"))]);
+    assert_eq!(office::apresentacao(&sem, 1000).unwrap().texto, "## Slide 1\nA\n\n## Slide 2\nB");
+    // A lista estragada também.
+    let estragada = zip(&[("ppt/presentation.xml", "<p:presentation><p:sldIdLst>"), ("ppt/slides/slide1.xml", &slide("A"))]);
+    assert_eq!(office::apresentacao(&estragada, 1000).unwrap().texto, "## Slide 1\nA");
+}
+
+#[test]
+fn gravar_um_ficheiro_novo_nunca_substitui_um_que_existe() {
+    let p = Pasta::nova();
+    let destino = p.caminho("a/x.csv");
+    fs::create_dir_all(destino.parent().unwrap()).unwrap();
+    nucleo::disco::gravar_bytes_novo(&destino, b"um").unwrap();
+    let erro = nucleo::disco::gravar_bytes_novo(&destino, b"dois").unwrap_err();
+    assert!(matches!(erro, nucleo::disco::ErroDisco::JaExiste), "{erro:?}");
+    assert_eq!(fs::read(&destino).unwrap(), b"um");
+    assert_eq!(nomes_na_pasta(&p.caminho("a")), vec!["x.csv"], "sem temporários");
+}
+
+#[cfg(unix)]
+#[test]
+fn um_erro_a_ver_se_o_nome_existe_nao_o_da_como_livre() {
+    let p = Pasta::nova();
+    let pasta = p.caminho("pasta");
+    escrever(&pasta.join("a.csv"), "x");
+    let Some(_g) = SemAcesso::tirar(&pasta) else { return };
+    let nome = anexos::nome_livre("a.csv", &pasta);
+    assert_ne!(nome, "a.csv");
+    assert_ne!(nome, "a 2.csv", "nem os seguintes se podem ver");
+}
+
+#[cfg(unix)]
+#[test]
+fn se_nao_se_apagam_as_paginas_antigas_o_pdf_nao_fica() {
+    let p = Pasta::nova();
+    let aula = p.caminho("aula");
+    escrever(&aula.join("aula.json"), r#"{"titulo":"A","data":"2026-10-24T10:00:00Z"}"#);
+    escrever(&aula.join("slides-pdf-2/fundo/pagina-01.jpg"), "antiga");
+    fs::write(aula.join("slides-professor.pdf"), b"%PDF-1").unwrap();
+    let Some(_g) = SemAcesso::tirar(&aula.join("slides-pdf-2/fundo")) else { return };
+    let erro = materiais::juntar_pdf(&bytes("Tema 2.pdf", b"%PDF-2", &p), &aula).unwrap_err();
+    assert!(erro.to_string().contains("páginas"), "{erro}");
+    assert!(!aula.join("slides-professor-2.pdf").exists(), "o PDF novo não fica com páginas velhas");
+    assert!(!fs::read_to_string(aula.join("aula.json")).unwrap().contains("nomesPDFs"));
+}

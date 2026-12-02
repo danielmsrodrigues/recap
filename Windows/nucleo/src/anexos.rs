@@ -4,7 +4,7 @@
 
 use crate::base64::codificar;
 use crate::claude::Bloco;
-use crate::disco::{caminho_fs, criar_pastas, e_nome_reservado, evitar_reservado, existe, gravar_bytes, listar, ErroDisco};
+use crate::disco::{caminho_fs, criar_pastas, e_nome_reservado, evitar_reservado, gravar_bytes_novo, listar, ErroDisco};
 use crate::office;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -25,6 +25,8 @@ pub const MAXIMO_CARACTERES: usize = 100_000;
 pub const LADO_MAXIMO_IMAGEM: u32 = 2000;
 /// Uma imagem de origem maior do que isto nem se tenta descodificar.
 const IMAGEM_MAXIMA: u64 = 256 * 1_048_576;
+/// A imagem descodificada (píxeis × canais) não passa disto: um PNG de poucos bytes pode dizer ser gigante.
+const MEMORIA_MAXIMA_IMAGEM: u64 = 768 * 1024 * 1024;
 /// A qualidade do JPEG das imagens guardadas.
 const QUALIDADE_JPEG: u8 = 85;
 /// Nomes mais compridos são encurtados (mantendo a extensão).
@@ -53,8 +55,12 @@ pub enum ErroAnexo {
     NaoLido(String),
     /// Uma imagem de um formato que o Mac lê e o Windows (ainda) não: HEIC e HEIF.
     ImagemNaoSuportada(String),
+    /// Uma imagem com píxeis a mais para se descodificar sem esgotar a memória.
+    ImagemGrandeDemais { nome: String, largura: u32, altura: u32 },
     /// Os PDFs e os materiais passariam do que um pedido aguenta (a mensagem já vem feita).
     LimiteDoPedido(String),
+    /// Outra coisa que correu mal, já com a mensagem para mostrar.
+    Falhou(String),
     Disco(ErroDisco),
 }
 
@@ -71,7 +77,11 @@ impl fmt::Display for ErroAnexo {
                 f,
                 "\"{nome}\" é uma imagem HEIC/HEIF, que o Recap para Windows ainda não sabe ler. Converte-a para JPEG ou PNG (por exemplo, abre-a na aplicação Fotografias e guarda-a de novo) e junta-a outra vez."
             ),
-            ErroAnexo::LimiteDoPedido(mensagem) => write!(f, "{mensagem}"),
+            ErroAnexo::ImagemGrandeDemais { nome, largura, altura } => write!(
+                f,
+                "\"{nome}\" tem {largura} × {altura} píxeis, mais do que o Recap consegue abrir sem ficar sem memória. Reduz a imagem (por exemplo, abrindo-a na aplicação Fotografias e guardando-a mais pequena) e junta-a outra vez."
+            ),
+            ErroAnexo::LimiteDoPedido(mensagem) | ErroAnexo::Falhou(mensagem) => write!(f, "{mensagem}"),
             ErroAnexo::Disco(e) => write!(f, "{e}"),
         }
     }
@@ -202,10 +212,18 @@ fn guardar(origem: &Path, aula: &Path, subpasta: &str, saltar_repetido: bool) ->
     if saltar_repetido && ja_existe(&destino, &conteudo)? {
         return Ok(None);
     }
-    let nome = nome_livre(&nome_guardado(&nome_base), &destino);
-    // Um ficheiro novo (e não uma cópia): a data de criação é a de agora, que é a que dá a ordem dos materiais.
-    gravar_bytes(&destino.join(&nome), &conteudo)?;
-    Ok(Some(nome))
+    let base = nome_guardado(&nome_base);
+    // Um ficheiro novo (e não uma cópia): a data de criação é a de agora, que é a que dá a ordem dos materiais. Nunca
+    // substitui um que lá esteja: se alguém o criou entretanto, tenta-se o nome seguinte.
+    for _ in 0..100 {
+        let nome = nome_livre(&base, &destino);
+        match gravar_bytes_novo(&destino.join(&nome), &conteudo) {
+            Ok(()) => return Ok(Some(nome)),
+            Err(ErroDisco::JaExiste) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(ErroAnexo::NaoLido(nome_original))
 }
 
 /// Há na pasta um ficheiro com exatamente este conteúdo.
@@ -257,20 +275,27 @@ pub fn nome_guardado(nome: &str) -> String {
     evitar_reservado(&limpo)
 }
 
-/// "nome.ext", ou "nome 2.ext", "nome 3.ext"… o primeiro que ainda não existe em `pasta`.
+/// Só um erro de "não existe" quer dizer que o nome está livre: qualquer outro (sem permissão, a chegar da nuvem)
+/// deixa o nome por ver, e um ficheiro que talvez lá esteja não se pode arriscar a substituir.
+fn esta_livre(caminho: &Path) -> bool {
+    matches!(fs::metadata(caminho_fs(caminho)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// "nome.ext", ou "nome 2.ext", "nome 3.ext"… o primeiro que se sabe que ainda não existe em `pasta`.
 pub fn nome_livre(nome: &str, pasta: &Path) -> String {
-    if !existe(&pasta.join(nome)) {
+    if esta_livre(&pasta.join(nome)) {
         return nome.to_string();
     }
     let (base, ext) = partir_extensao(nome);
-    let mut n = 2;
-    loop {
+    for n in 2..10_000 {
         let candidato = format!("{base} {n}{ext}");
-        if !existe(&pasta.join(&candidato)) {
+        if esta_livre(&pasta.join(&candidato)) {
             return candidato;
         }
-        n += 1;
     }
+    // A pasta não se deixa ver: um nome que ninguém tem (e a gravação recusa-se se já existir).
+    let unico = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{base} {unico}{ext}")
 }
 
 // ---------------------------------------------------------------------------
@@ -294,9 +319,15 @@ fn jpeg_de(dados: &[u8], nome: &str) -> Result<Vec<u8>, ErroAnexo> {
     let mut limites = Limits::default();
     limites.max_image_width = Some(30_000);
     limites.max_image_height = Some(30_000);
-    limites.max_alloc = Some(768 * 1024 * 1024);
+    limites.max_alloc = Some(MEMORIA_MAXIMA_IMAGEM);
     leitor.limits(limites);
     let mut descodificador = leitor.into_decoder().map_err(|_| nao_lido())?;
+    // O limite de memória do leitor só vale para `ImageReader::decode`: descodificando a partir do descodificador
+    // (para ler a orientação) é preciso conferi-lo aqui, antes de reservar a imagem inteira.
+    if descodificador.total_bytes() > MEMORIA_MAXIMA_IMAGEM {
+        let (largura, altura) = descodificador.dimensions();
+        return Err(ErroAnexo::ImagemGrandeDemais { nome: nome.to_string(), largura, altura });
+    }
     let orientacao = descodificador.orientation().unwrap_or(Orientation::NoTransforms);
     let mut imagem = DynamicImage::from_decoder(descodificador).map_err(|_| nao_lido())?;
     imagem.apply_orientation(orientacao);

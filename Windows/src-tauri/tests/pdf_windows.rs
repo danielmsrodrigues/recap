@@ -139,12 +139,12 @@ fn as_paginas_vao_para_a_pasta_do_pdf_pelo_nucleo() {
     let motor = PaginasWindows::nova();
     pdf_com_duas_paginas(&p);
     let pdf = PdfProfessor { numero: 1, nome: None };
-    assert_eq!(garantir_paginas(&pdf, &p.0, &motor), Ok(2));
+    assert_eq!(garantir_paginas(&pdf, &p.0, &motor).unwrap().total, 2);
     let jpeg = fs::read(p.0.join("slides-pdf").join("pagina-02.jpg")).unwrap();
     assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 1600);
     // Pedir outra vez não desenha de novo.
     let hora = fs::metadata(p.0.join("slides-pdf").join("pagina-01.jpg")).unwrap().modified().unwrap();
-    assert_eq!(garantir_paginas(&pdf, &p.0, &motor), Ok(2));
+    assert_eq!(garantir_paginas(&pdf, &p.0, &motor).unwrap().total, 2);
     assert_eq!(fs::metadata(p.0.join("slides-pdf").join("pagina-01.jpg")).unwrap().modified().unwrap(), hora);
 }
 
