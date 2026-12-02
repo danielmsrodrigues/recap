@@ -30,6 +30,10 @@ jobs:
     name: Motor ${{ matrix.variante }}
     runs-on: windows-latest
     timeout-minutes: 75
+    env:
+      # Caminho curto: o ExternalProject do vulkan-shaders-gen do ggml aninha pastas e passa dos 260 caracteres
+      # (MAX_PATH) em Windows\target\release\build\...; o MSBuild falha aí mesmo com caminhos longos ligados.
+      CARGO_TARGET_DIR: D:\t
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +46,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: Windows
+          workspaces: Windows -> D:\t
           key: motor-${{ matrix.variante }}
 
       - name: Instalar o SDK do Vulkan (LunarG)
@@ -66,18 +70,28 @@ jobs:
         run: |
           $funcionalidades = @()
           if ('${{ matrix.variante }}' -eq 'vulkan') { $funcionalidades = @('--features', 'vulkan') }
+          # O crate cmake (set_compiler) substitui CMAKE_C_FLAGS_RELEASE e CMAKE_CXX_FLAGS_RELEASE pelas flags do cc
+          # SEM nenhuma /O*: o whisper.cpp sairia sem otimização (rust-lang/cmake-rs#240). Como o whisper-rs-sys
+          # passa ao cmake todas as variáveis CMAKE_*, e o cmake-rs não mexe no que já vem definido, definimo-las
+          # nós, com /O2 e o CRT certo (-MT estático, -MD no plano B). O /arch:AVX2 vem do CMake do ggml
+          # (target_compile_options) e não é afetado.
+          function Compilar([string]$crt) {
+            $env:CMAKE_C_FLAGS_RELEASE = "-nologo $crt -O2 -Ob2 -DNDEBUG"
+            $env:CMAKE_CXX_FLAGS_RELEASE = "-nologo $crt -O2 -Ob2 -DNDEBUG -EHsc -utf-8"
+            cargo build --release -p recap-motor @funcionalidades
+          }
           # CRT estático: o motor não precisa do runtime do Visual Studio instalado. Se o whisper-rs-sys não
           # alinhar (erro de ligação por CRT misto), repete-se com o CRT normal e avisa-se.
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
-          cargo build --release -p recap-motor @funcionalidades
+          Compilar '-MT'
           if ($LASTEXITCODE -ne 0) {
             Write-Host '::warning::A compilação com o CRT estático falhou; a repetir com o CRT dinâmico.'
             Remove-Item Env:RUSTFLAGS
-            cargo build --release -p recap-motor @funcionalidades
+            Compilar '-MD'
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
           New-Item -ItemType Directory -Force motor-saida | Out-Null
-          Copy-Item target/release/recap-motor.exe "motor-saida/recap-motor-${{ matrix.variante }}.exe"
+          Copy-Item D:\t\release\recap-motor.exe "motor-saida/recap-motor-${{ matrix.variante }}.exe"
 
       - name: Dependências e tamanho
         run: |
@@ -97,6 +111,7 @@ jobs:
 
       - name: Transcrever o jfk.wav com o motor de processador
         if: matrix.variante == 'cpu'
+        timeout-minutes: 20
         run: |
           New-Item -ItemType Directory -Force .modelos | Out-Null
           $modelo = ".modelos/$env:MODELO_TESTE"
@@ -117,7 +132,9 @@ jobs:
           Copy-Item motor-saida/recap-motor-cpu.exe "$pasta/bin/"
           Copy-Item $modelo "$pasta/modelo ção.bin"
           # O motor tem de dizer "country" (a frase do Kennedy: "ask not what your country can do for you").
-          cargo run -p nucleo --example testar_motor -- "$pasta/bin" "$pasta/modelo ção.bin" $wav en country
+          # Último argumento: limite da transcrição em segundos. Um whisper.cpp sem otimização (-O2 perdido) leva
+          # minutos nestes 11 s de áudio; com otimização leva segundos.
+          cargo run -p nucleo --example testar_motor -- "$pasta/bin" "$pasta/modelo ção.bin" $wav en country 90
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - uses: actions/upload-artifact@v4

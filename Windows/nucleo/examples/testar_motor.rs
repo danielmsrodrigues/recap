@@ -2,7 +2,9 @@
 //! abre o motor com o `MotorProcesso`, transcreve um WAV (PCM de 16 bits, 16 kHz, mono) e confere que o
 //! texto tem a palavra esperada.
 //!
-//!   cargo run -p nucleo --example testar_motor -- <pasta dos motores> <modelo ggml> <wav> <idioma> <palavra esperada>
+//!   cargo run -p nucleo --example testar_motor -- <pasta dos motores> <modelo ggml> <wav> <idioma> <palavra esperada> [limite em segundos]
+//!
+//! O limite (opcional) é para a transcrição: um motor compilado sem otimização passa dele de longe.
 
 use nucleo::motor::{MotorProcesso, Reconhecedor};
 use std::path::Path;
@@ -40,8 +42,8 @@ fn ler_wav(caminho: &str) -> Result<Vec<f32>, String> {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    if a.len() != 6 {
-        eprintln!("uso: testar_motor <pasta dos motores> <modelo> <wav> <idioma> <palavra esperada>");
+    if a.len() != 6 && a.len() != 7 {
+        eprintln!("uso: testar_motor <pasta dos motores> <modelo> <wav> <idioma> <palavra esperada> [limite em segundos]");
         std::process::exit(2);
     }
     let amostras = ler_wav(&a[3]).unwrap_or_else(|e| {
@@ -64,6 +66,12 @@ fn main() {
     let texto: Vec<&str> = segmentos.iter().map(|s| s.texto.as_str()).collect();
     let texto = texto.join(" ");
     println!("transcrito em {:.1} s ({} segmentos): {texto}", inicio.elapsed().as_secs_f32(), segmentos.len());
+    if let Some(limite) = a.get(6).and_then(|l| l.parse::<f32>().ok()) {
+        if inicio.elapsed().as_secs_f32() > limite {
+            eprintln!("ERRO: a transcrição demorou mais de {limite} s (o motor foi compilado sem otimização?)");
+            std::process::exit(1);
+        }
+    }
     if !texto.to_lowercase().contains(&a[5].to_lowercase()) {
         eprintln!("ERRO: o texto não contém {:?}", a[5]);
         std::process::exit(1);

@@ -2,7 +2,10 @@
 //! O comportamento do falso vem do ficheiro "modelo": palavras separadas por espaços, cada uma
 //! opcionalmente com o prefixo `vulkan:` ou `cpu:` para valer só para um dos dois executáveis.
 
-use nucleo::motor::{ErroMotor, MotorProcesso, OpcoesMotor, Reconhecedor, NOME_CPU, NOME_VULKAN};
+use nucleo::motor::{
+    encerrar_com_limite, insistir_em_segundo_plano, Encerramento, ErroMotor, MotorProcesso, OpcoesMotor, ProcessoFilho,
+    Reconhecedor, NOME_CPU, NOME_VULKAN,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -38,6 +41,7 @@ impl Cenario {
         OpcoesMotor {
             tempo_pronto: Duration::from_millis(tempo_pronto_ms),
             pasta_temporaria: Some(self.raiz.join("tmp")),
+            ..OpcoesMotor::default()
         }
     }
 
@@ -324,6 +328,145 @@ fn limpar_antigas_apaga_so_as_pastas_do_motor_com_idade() {
     assert!(base.join("outra-coisa").exists());
     assert!(base.join("recap-motor-ficheiro").exists());
     fs::remove_dir_all(&base).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Ronda de correções 1
+// ---------------------------------------------------------------------------
+
+/// Um processo que não morre quando o matam (um driver preso numa chamada) até alguém o libertar.
+struct Teimoso {
+    solto: Arc<AtomicBool>,
+    recolhido: Arc<AtomicBool>,
+    matado: Arc<AtomicBool>,
+}
+
+impl ProcessoFilho for Teimoso {
+    fn matar(&mut self) {
+        self.matado.store(true, Ordering::SeqCst);
+    }
+    fn terminou(&mut self) -> Option<Option<i32>> {
+        self.solto.load(Ordering::SeqCst).then_some(Some(0))
+    }
+    fn esperar(&mut self) {
+        while !self.solto.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.recolhido.store(true, Ordering::SeqCst);
+    }
+}
+
+fn espera_ate(segundos: u64, condicao: impl Fn() -> bool) -> bool {
+    let fim = Instant::now() + Duration::from_secs(segundos);
+    while Instant::now() < fim {
+        if condicao() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    condicao()
+}
+
+#[test]
+fn matar_um_processo_teimoso_nao_prende_quem_chama() {
+    let (solto, recolhido, matado) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let p = Teimoso { solto: solto.clone(), recolhido: recolhido.clone(), matado: matado.clone() };
+    let inicio = Instant::now();
+    let r = encerrar_com_limite(p, Duration::from_millis(300));
+    assert_eq!(r, Encerramento::Adiado);
+    assert!(inicio.elapsed() < Duration::from_secs(2), "{:?}", inicio.elapsed());
+    assert!(matado.load(Ordering::SeqCst), "pediu-se a morte");
+    assert!(!recolhido.load(Ordering::SeqCst));
+    // Quando o sistema o larga, a thread à parte recolhe-o (não fica zombie para sempre).
+    solto.store(true, Ordering::SeqCst);
+    assert!(espera_ate(2, || recolhido.load(Ordering::SeqCst)));
+}
+
+#[test]
+fn um_processo_que_morre_logo_e_recolhido_sem_thread() {
+    let (solto, recolhido, matado) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let p = Teimoso { solto, recolhido, matado };
+    assert_eq!(encerrar_com_limite(p, Duration::from_secs(1)), Encerramento::Morto(Some(0)));
+}
+
+#[test]
+fn apagar_que_falha_continua_em_segundo_plano_ate_conseguir() {
+    let tentativas = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let t = tentativas.clone();
+    let inicio = Instant::now();
+    insistir_em_segundo_plano(
+        move || {
+            if t.fetch_add(1, Ordering::SeqCst) < 6 {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                Ok(())
+            }
+        },
+        2,
+        Duration::from_millis(1),
+        Duration::from_millis(5),
+        Duration::from_secs(10),
+    );
+    assert!(inicio.elapsed() < Duration::from_millis(500), "não pode bloquear a esperar");
+    assert!(espera_ate(3, || tentativas.load(Ordering::SeqCst) >= 7), "devia ter continuado até conseguir");
+}
+
+#[test]
+fn uma_linha_do_resultado_com_lixo_antes_ainda_se_percebe() {
+    let c = Cenario::novo(&[NOME_CPU], "prefixo_nas_linhas");
+    let mut m = c.abrir(5_000).expect("o pronto vem com lixo antes");
+    assert_eq!(transcrever_simples(&mut m).unwrap().len(), 1);
+}
+
+#[test]
+fn um_resultado_que_nao_se_descodifica_e_erro_de_protocolo_e_nao_espera_para_sempre() {
+    let c = Cenario::novo(&[NOME_CPU], "resultado_invalido");
+    let r = com_limite(10, move || {
+        let mut m = c.abrir(5_000).unwrap();
+        let r = transcrever_simples(&mut m);
+        (r, m.utilizavel(), c.ultimo_wav())
+    });
+    assert!(matches!(r.0, Err(ErroMotor::Protocolo(_))), "{:?}", r.0);
+    assert!(!r.1, "o resultado perdeu-se: o motor já não é de confiança");
+    assert!(!r.2.exists());
+}
+
+#[test]
+fn cancelar_a_abertura_mata_os_motores_e_nao_tenta_o_seguinte() {
+    let c = Cenario::novo(&[NOME_VULKAN, NOME_CPU], "nao_pronto batimento");
+    let flag = Arc::new(AtomicBool::new(false));
+    let f2 = flag.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        f2.store(true, Ordering::SeqCst);
+    });
+    let opcoes = OpcoesMotor { cancelado: Some(flag), ..c.opcoes(120_000) };
+    let inicio = Instant::now();
+    let r = MotorProcesso::abrir_com(&c.bin, &c.modelo, &opcoes);
+    assert!(matches!(r, Err(ErroMotor::Cancelado)));
+    assert!(inicio.elapsed() < Duration::from_secs(2), "{:?}", inicio.elapsed());
+    assert!(c.batimentos("vulkan") > 0);
+    assert!(!c.esta_vivo("vulkan"), "o Vulkan foi morto");
+    assert_eq!(c.batimentos("cpu"), 0, "depois de cancelar não se abre o de processador");
+}
+
+#[test]
+fn abrir_ja_cancelado_nao_lanca_nada() {
+    let c = Cenario::novo(&[NOME_VULKAN, NOME_CPU], "batimento");
+    let opcoes = OpcoesMotor { cancelado: Some(Arc::new(AtomicBool::new(true))), ..c.opcoes(5_000) };
+    assert!(matches!(MotorProcesso::abrir_com(&c.bin, &c.modelo, &opcoes), Err(ErroMotor::Cancelado)));
+    assert_eq!(c.batimentos("vulkan") + c.batimentos("cpu"), 0);
+}
+
+#[test]
+fn so_processador_nao_lanca_o_vulkan() {
+    let c = Cenario::novo(&[NOME_VULKAN, NOME_CPU], "vulkan:gpu=NVIDIA_Teste vulkan:batimento");
+    let opcoes = OpcoesMotor { so_processador: true, ..c.opcoes(5_000) };
+    let mut m = MotorProcesso::abrir_com(&c.bin, &c.modelo, &opcoes).unwrap();
+    assert_eq!(m.gpu(), None);
+    assert!(m.motivo_sem_gpu().unwrap().contains("só o motor de processador"));
+    assert!(transcrever_simples(&mut m).unwrap()[0].texto.starts_with("cpu:"));
+    assert_eq!(c.batimentos("vulkan"), 0, "o Vulkan nem chegou a arrancar");
 }
 
 #[allow(dead_code)]

@@ -41,4 +41,4 @@ if ($falhas.Count -gt 0) {
   $falhas | ForEach-Object { Write-Host "::error::$_" }
   exit 1
 }
-Write-Host "Dependências do motor $Variante: bem."
+Write-Host "Dependências do motor ${Variante}: bem."

@@ -455,14 +455,16 @@ impl Drop for PastaTemp {
 }
 
 fn apagar_pasta(caminho: &Path) {
-    // No Windows um ficheiro ainda aberto pelo processo que acabou de morrer pode demorar um instante a soltar-se.
-    for _ in 0..10 {
-        match fs::remove_dir_all(caminho) {
-            Ok(()) => return,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(_) => thread::sleep(Duration::from_millis(30)),
-        }
-    }
+    // No Windows um ficheiro ainda aberto pelo processo que acabou de morrer (ou que não morre) não se apaga:
+    // depois de umas tentativas rápidas a limpeza continua em segundo plano, durante uma hora.
+    let c = caminho.to_path_buf();
+    insistir_em_segundo_plano(
+        move || fs::remove_dir_all(&c),
+        3,
+        Duration::from_millis(30),
+        Duration::from_secs(1),
+        Duration::from_secs(3600),
+    );
 }
 
 /// Ficheiro de áudio de um pedido: apaga-se ao largar, aconteça o que acontecer (sucesso, erro, cancelamento, pânico).
@@ -470,14 +472,103 @@ struct FicheiroTemp(PathBuf);
 
 impl Drop for FicheiroTemp {
     fn drop(&mut self) {
-        for _ in 0..10 {
-            match fs::remove_file(&self.0) {
-                Ok(()) => return,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-                Err(_) => thread::sleep(Duration::from_millis(30)),
-            }
+        let c = self.0.clone();
+        insistir_em_segundo_plano(
+            move || fs::remove_file(&c),
+            3,
+            Duration::from_millis(30),
+            Duration::from_secs(1),
+            Duration::from_secs(3600),
+        );
+    }
+}
+
+/// Um processo que se pode matar sem ficar à espera dele para sempre.
+pub trait ProcessoFilho: Send + 'static {
+    fn matar(&mut self);
+    /// Já acabou? (Não espera.)
+    fn terminou(&mut self) -> Option<Option<i32>>;
+    /// Espera sem limite (só se chama numa thread à parte).
+    fn esperar(&mut self);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encerramento {
+    Morto(Option<i32>),
+    /// Não morreu a tempo: está entregue a uma thread que o espera.
+    Adiado,
+}
+
+impl ProcessoFilho for Child {
+    fn matar(&mut self) {
+        let _ = self.kill();
+    }
+    fn terminou(&mut self) -> Option<Option<i32>> {
+        match self.try_wait() {
+            Ok(Some(estado)) => Some(estado.code()),
+            Ok(None) => None,
+            Err(_) => Some(None),
         }
     }
+    fn esperar(&mut self) {
+        let _ = self.wait();
+    }
+}
+
+/// Mata o processo e espera por ele até `limite`. No Windows um processo preso numa chamada ao driver da
+/// placa gráfica pode demorar muito a morrer: passado o limite entrega-se a uma thread que o espera e quem
+/// chama segue (a abrir o motor de processador, a cancelar, a largar).
+pub fn encerrar_com_limite<P: ProcessoFilho>(mut p: P, limite: Duration) -> Encerramento {
+    p.matar();
+    let fim = Instant::now() + limite;
+    loop {
+        if let Some(codigo) = p.terminou() {
+            return Encerramento::Morto(codigo);
+        }
+        if Instant::now() >= fim {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = thread::Builder::new().name("recap-motor-recolha".into()).spawn(move || {
+        p.matar();
+        p.esperar();
+    });
+    Encerramento::Adiado
+}
+
+/// Quanto se espera por um processo a morrer antes de o largar a uma thread de recolha.
+const ESPERA_MORTE: Duration = Duration::from_millis(1500);
+
+fn operacao_feita(r: io::Result<()>) -> bool {
+    match r {
+        Ok(()) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// Tenta `op` `rapidas` vezes aqui; se ainda falhar (no Windows, um ficheiro que o processo preso ainda tem
+/// aberto), continua noutra thread, de `pausa_lenta` em `pausa_lenta`, até `tempo_total`. Nunca bloqueia
+/// quem chama mais do que as tentativas rápidas.
+pub fn insistir_em_segundo_plano<F>(mut op: F, rapidas: u32, pausa_rapida: Duration, pausa_lenta: Duration, tempo_total: Duration)
+where
+    F: FnMut() -> io::Result<()> + Send + 'static,
+{
+    for _ in 0..rapidas {
+        if operacao_feita(op()) {
+            return;
+        }
+        thread::sleep(pausa_rapida);
+    }
+    let _ = thread::Builder::new().name("recap-motor-limpeza".into()).spawn(move || {
+        let fim = Instant::now() + tempo_total;
+        while Instant::now() < fim {
+            thread::sleep(pausa_lenta);
+            if operacao_feita(op()) {
+                return;
+            }
+        }
+    });
 }
 
 /// Apaga as pastas de áudio que uma execução anterior (morta à força) deixou para trás: só as de nome
@@ -572,6 +663,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone)]
 pub struct OpcoesMotor {
+    /// Para cancelar a abertura (que pode levar minutos se os motores não respondem): vê-se de 50 em 50 ms.
+    pub cancelado: Option<Arc<AtomicBool>>,
+    /// Abre só o motor de processador (para reabrir depois de o Vulkan ter morrido numa transcrição).
+    pub so_processador: bool,
     /// Quanto se espera pelo `pronto` de um motor antes de o dar por perdido.
     pub tempo_pronto: Duration,
     /// Onde criar a pasta privada do áudio; `None` = a pasta temporária do sistema.
@@ -580,7 +675,7 @@ pub struct OpcoesMotor {
 
 impl Default for OpcoesMotor {
     fn default() -> Self {
-        OpcoesMotor { tempo_pronto: Duration::from_secs(120), pasta_temporaria: None }
+        OpcoesMotor { tempo_pronto: Duration::from_secs(120), pasta_temporaria: None, cancelado: None, so_processador: false }
     }
 }
 
@@ -588,8 +683,28 @@ enum Evento {
     Saida(Saida),
     /// Linha do stdout que não é do protocolo (um driver que escreve onde não devia).
     Ruido,
+    /// Parece uma mensagem do protocolo mas não se descodifica (o resultado perdeu-se).
+    Invalida(String),
     /// O stdout fechou: o processo acabou (ou está a acabar).
     Fim,
+}
+
+/// Uma linha do stdout do motor: protocolo (mesmo com lixo escrito antes na mesma linha, que se procura a
+/// partir do primeiro `{"`), ruído, ou uma mensagem do protocolo estragada.
+fn interpretar_linha(linha: &str) -> Evento {
+    let Some(i) = linha.find("{\"") else { return Evento::Ruido };
+    let json = &linha[i..];
+    match Saida::de_linha(json) {
+        Ok(s) => Evento::Saida(s),
+        Err(e) => {
+            let parece = ["\"pronto\"", "\"progresso\"", "\"segmentos\"", "\"erro\""].iter().any(|k| json.contains(k));
+            if parece {
+                Evento::Invalida(e.to_string())
+            } else {
+                Evento::Ruido
+            }
+        }
+    }
 }
 
 type Cauda = Arc<Mutex<VecDeque<String>>>;
@@ -645,13 +760,10 @@ impl Ligacao {
         thread::spawn(move || {
             let mut leitor = BufReader::new(stdout);
             while let Ok(Some(linha)) = ler_linha_truncada(&mut leitor, LIMITE_LINHA) {
-                let evento = match Saida::de_linha(&linha) {
-                    Ok(s) if linha.trim_start().starts_with('{') => Evento::Saida(s),
-                    _ => {
-                        guardar_na_cauda(&cauda_out, &linha);
-                        Evento::Ruido
-                    }
-                };
+                let evento = interpretar_linha(&linha);
+                if !matches!(evento, Evento::Saida(_)) {
+                    guardar_na_cauda(&cauda_out, &linha);
+                }
                 if tx.send(evento).is_err() {
                     return;
                 }
@@ -677,9 +789,14 @@ impl Ligacao {
     }
 
     /// Lança o motor e espera pelo `pronto`. Se não vier, o processo é morto e diz-se porquê.
-    fn abrir(exe: &Path, modelo: &Path, tempo: Duration) -> Result<(Ligacao, Option<String>), ErroMotor> {
+    fn abrir(
+        exe: &Path,
+        modelo: &Path,
+        tempo: Duration,
+        cancelado: Option<&AtomicBool>,
+    ) -> Result<(Ligacao, Option<String>), ErroMotor> {
         let mut lig = Self::lancar(exe, modelo)?;
-        match lig.esperar_pronto(tempo) {
+        match lig.esperar_pronto(tempo, cancelado) {
             Ok(gpu) => Ok((lig, gpu)),
             Err(e) => {
                 lig.matar();
@@ -688,9 +805,12 @@ impl Ligacao {
         }
     }
 
-    fn esperar_pronto(&mut self, tempo: Duration) -> Result<Option<String>, ErroMotor> {
+    fn esperar_pronto(&mut self, tempo: Duration, cancelado: Option<&AtomicBool>) -> Result<Option<String>, ErroMotor> {
         let fim = Instant::now() + tempo;
         loop {
+            if cancelado.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                return Err(ErroMotor::Cancelado);
+            }
             let agora = Instant::now();
             if agora >= fim {
                 return Err(ErroMotor::Arranque(format!("não ficou pronto em {} s", tempo.as_secs_f32())));
@@ -698,6 +818,7 @@ impl Ligacao {
             match self.eventos.recv_timeout((fim - agora).min(INTERVALO)) {
                 Ok(Evento::Saida(Saida::Pronto { gpu })) => return Ok(gpu),
                 Ok(Evento::Saida(Saida::Erro { erro, .. })) => return Err(ErroMotor::Arranque(erro)),
+                Ok(Evento::Invalida(m)) => return Err(ErroMotor::Protocolo(m)),
                 Ok(Evento::Saida(_)) | Ok(Evento::Ruido) => {}
                 Ok(Evento::Fim) | Err(RecvTimeoutError::Disconnected) => return Err(self.recolher_morte()),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -722,21 +843,25 @@ impl Ligacao {
         let mut codigo = None;
         if let Some(mut filho) = self.filho.take() {
             let limite = Instant::now() + Duration::from_secs(2);
+            let mut ja_acabou = None;
             loop {
                 match filho.try_wait() {
                     Ok(Some(estado)) => {
-                        codigo = estado.code();
+                        ja_acabou = Some(estado.code());
                         break;
                     }
                     Ok(None) if Instant::now() < limite => thread::sleep(Duration::from_millis(10)),
-                    _ => {
-                        // Fechou o stdout mas não sai: acaba-se-lhe com isso.
-                        let _ = filho.kill();
-                        codigo = filho.wait().ok().and_then(|e| e.code());
-                        break;
-                    }
+                    _ => break,
                 }
             }
+            codigo = match ja_acabou {
+                Some(c) => c,
+                // Fechou o stdout mas não sai: acaba-se-lhe com isso, sem ficar à espera dele para sempre.
+                None => match encerrar_com_limite(filho, ESPERA_MORTE) {
+                    Encerramento::Morto(c) => c,
+                    Encerramento::Adiado => None,
+                },
+            };
         }
         self.esperar_stderr();
         ErroMotor::Morreu { codigo, stderr: self.cauda_texto() }
@@ -758,9 +883,8 @@ impl Ligacao {
     /// Mata o processo e espera por ele: ao regressar já não existe.
     fn matar(&mut self) {
         self.stdin = None;
-        if let Some(mut filho) = self.filho.take() {
-            let _ = filho.kill();
-            let _ = filho.wait();
+        if let Some(filho) = self.filho.take() {
+            let _ = encerrar_com_limite(filho, ESPERA_MORTE);
         }
     }
 
@@ -813,6 +937,11 @@ impl MotorProcesso {
     }
 
     pub fn abrir_com(pasta_bin: &Path, modelo: &Path, opcoes: &OpcoesMotor) -> Result<Self, ErroMotor> {
+        let cancelado = opcoes.cancelado.as_deref();
+        let cancelou = || cancelado.is_some_and(|c| c.load(Ordering::SeqCst));
+        if cancelou() {
+            return Err(ErroMotor::Cancelado);
+        }
         let base = opcoes.pasta_temporaria.clone().unwrap_or_else(std::env::temp_dir);
         // Áudio que uma execução morta à força tenha deixado: pasta com mais de um dia.
         limpar_antigas(&base, Duration::from_secs(24 * 3600));
@@ -822,11 +951,15 @@ impl MotorProcesso {
 
         let mut erro_vulkan = None;
         let motivo;
-        if exe_vulkan.is_file() {
-            match Ligacao::abrir(&exe_vulkan, modelo, opcoes.tempo_pronto) {
+        if opcoes.so_processador {
+            motivo = "Foi pedido só o motor de processador.".to_string();
+        } else if exe_vulkan.is_file() {
+            match Ligacao::abrir(&exe_vulkan, modelo, opcoes.tempo_pronto, cancelado) {
                 Ok((lig, gpu)) => {
                     return Ok(MotorProcesso { lig: Some(lig), pasta, proximo_id: 1, gpu, motivo_sem_gpu: None });
                 }
+                // Cancelar a abertura é cancelar tudo: não se passa ao motor seguinte.
+                Err(ErroMotor::Cancelado) => return Err(ErroMotor::Cancelado),
                 Err(e) => {
                     motivo = format!("O motor da placa gráfica não abriu. {e}");
                     erro_vulkan = Some(e);
@@ -836,10 +969,13 @@ impl MotorProcesso {
             motivo = "O motor da placa gráfica não está instalado.".to_string();
         }
 
+        if cancelou() {
+            return Err(ErroMotor::Cancelado);
+        }
         if !exe_cpu.is_file() {
             return Err(erro_vulkan.unwrap_or_else(|| ErroMotor::NaoEncontrado(pasta_bin.display().to_string())));
         }
-        let (lig, gpu) = Ligacao::abrir(&exe_cpu, modelo, opcoes.tempo_pronto)?;
+        let (lig, gpu) = Ligacao::abrir(&exe_cpu, modelo, opcoes.tempo_pronto, cancelado)?;
         Ok(MotorProcesso { lig: Some(lig), pasta, proximo_id: 1, gpu, motivo_sem_gpu: Some(motivo) })
     }
 
@@ -913,12 +1049,17 @@ impl Reconhecedor for MotorProcesso {
                 Ok(Evento::Saida(Saida::Erro { id: i, erro })) if i.is_none() || i == Some(id) => {
                     break Err(ErroMotor::Falhou(erro));
                 }
+                Ok(Evento::Invalida(m)) => {
+                    // O resultado perdeu-se e esperar por ele seria para sempre: o motor já não é de confiança.
+                    lig.matar();
+                    break Err(ErroMotor::Protocolo(m));
+                }
                 Ok(Evento::Saida(_)) | Ok(Evento::Ruido) => {}
                 Ok(Evento::Fim) | Err(RecvTimeoutError::Disconnected) => break Err(lig.recolher_morte()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
         };
-        if matches!(resultado, Err(ErroMotor::Cancelado) | Err(ErroMotor::Morreu { .. })) {
+        if matches!(resultado, Err(ErroMotor::Cancelado) | Err(ErroMotor::Morreu { .. }) | Err(ErroMotor::Protocolo(_))) {
             self.lig = None;
         }
         resultado
@@ -1047,6 +1188,19 @@ mod testes {
         std::fs::write(&f, [0u8; 7]).unwrap();
         assert_eq!(ler_f32le(&f).unwrap_err().kind(), io::ErrorKind::InvalidData);
         std::fs::remove_dir_all(&pasta).unwrap();
+    }
+
+    #[test]
+    fn interpretar_linha_procura_o_protocolo_a_partir_do_primeiro_json() {
+        assert!(matches!(interpretar_linha(r#"{"pronto":true,"gpu":null}"#), Evento::Saida(Saida::Pronto { gpu: None })));
+        assert!(matches!(
+            interpretar_linha(r#"aviso do driver: {"id":3,"progresso":0.5}"#),
+            Evento::Saida(Saida::Progresso { id: 3, .. })
+        ));
+        assert!(matches!(interpretar_linha("texto solto"), Evento::Ruido));
+        assert!(matches!(interpretar_linha(r#"{"outra":"coisa"}"#), Evento::Ruido));
+        assert!(matches!(interpretar_linha(r#"{"id":1,"segmentos":[{"inicio":"x"}]}"#), Evento::Invalida(_)));
+        assert!(matches!(interpretar_linha(r#"x {"id":1,"segmentos":[{"inicio":0,"#), Evento::Invalida(_)));
     }
 
     #[test]

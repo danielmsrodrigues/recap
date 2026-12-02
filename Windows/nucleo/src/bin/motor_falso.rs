@@ -4,6 +4,8 @@
 //!
 //! - arranque: `batimento` (bate num ficheiro de 20 em 20 ms enquanto vive), `stderr_enorme`, `ruido`,
 //!   `sai_antes_do_pronto`, `erro_ao_abrir`, `nao_pronto`, `gpu=Nome_Com_Sublinhados`
+//! - linhas: `prefixo_nas_linhas` (lixo antes de cada linha do protocolo), `resultado_invalido` (o resultado
+//!   começa como protocolo mas não se descodifica)
 //! - pedido: `progresso`, `lento`, `erro_no_pedido`, `morre_no_pedido`, `stderr_enorme`
 //!
 //! Em cada pedido escreve o caminho do áudio em `<modelo>.wav`, para o teste verificar que foi apagado.
@@ -13,12 +15,17 @@ use nucleo::Segmento;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+static PREFIXO: AtomicBool = AtomicBool::new(false);
+
 fn saida(s: &Saida) {
     let mut o = io::stdout().lock();
-    if escrever_linha(&mut o, &s.para_linha()).is_err() {
+    let linha = s.para_linha();
+    let linha = if PREFIXO.load(Ordering::SeqCst) { format!("aviso do driver: {linha}") } else { linha };
+    if escrever_linha(&mut o, &linha).is_err() {
         std::process::exit(0); // quem nos lançou foi-se embora
     }
 }
@@ -51,6 +58,7 @@ fn main() {
         .collect();
     let tem = |p: &str| palavras.iter().any(|t| *t == p);
 
+    PREFIXO.store(tem("prefixo_nas_linhas"), Ordering::SeqCst);
     if tem("batimento") {
         let ficheiro = format!("{modelo}.{variante}.bat");
         thread::spawn(move || loop {
@@ -124,6 +132,11 @@ fn main() {
             for p in [0.25, 0.5, 0.75] {
                 saida(&Saida::Progresso { id, progresso: p });
             }
+        }
+        if tem("resultado_invalido") {
+            let mut o = io::stdout().lock();
+            let _ = escrever_linha(&mut o, &format!(r#"{{"id":{id},"segmentos":[{{"inicio":"x"}}]}}"#));
+            continue;
         }
         let soma: f32 = amostras.iter().sum();
         let texto = format!(
