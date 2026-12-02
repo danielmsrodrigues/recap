@@ -196,18 +196,34 @@ fn caminho_com_acentos_espacos_e_prefixo_longo() {
     assert!(perto(rms(&fonte.ler(0.0, 1.0).unwrap()), NIVEL_TOM, 0.05));
 }
 
-#[test]
-fn caminho_com_mais_de_260_caracteres() {
-    let pasta = Pasta::nova();
+fn pasta_funda(pasta: &Pasta) -> PathBuf {
     // Pastas aninhadas até passar bem do MAX_PATH (o `\\?\` deixa o std criá-las).
     let mut fundo = fs::canonicalize(&pasta.0).unwrap();
     while fundo.to_string_lossy().len() < 300 {
         fundo.push("uma pasta com um nome bastante comprido para encher o caminho");
     }
     fs::create_dir_all(&fundo).unwrap();
-    let wav = fundo.join("aula.wav");
+    fundo
+}
+
+#[test]
+fn caminho_com_mais_de_260_caracteres_com_prefixo() {
+    let pasta = Pasta::nova();
+    let wav = pasta_funda(&pasta).join("aula.wav");
     escrever_wav(&wav, 44_100, 2, 0.0, 1.0);
     let mut fonte = FonteMediaFoundation::abrir(&wav).expect("abrir um caminho comprido");
+    assert!(perto(rms(&fonte.ler(0.0, 1.0).unwrap()), NIVEL_TOM, 0.05));
+}
+
+#[test]
+fn caminho_com_mais_de_260_caracteres_sem_prefixo() {
+    // O que um diálogo de ficheiros entrega: `C:\…` normal e comprido (o canonicalize acima esconde este caso).
+    let pasta = Pasta::nova();
+    let wav = pasta_funda(&pasta).join("aula.wav");
+    escrever_wav(&wav, 44_100, 2, 0.0, 1.0);
+    let simples = PathBuf::from(sem_prefixo_longo(&wav.to_string_lossy()));
+    assert!(!simples.to_string_lossy().starts_with(r"\\?\") && simples.to_string_lossy().len() > 260, "{}", simples.display());
+    let mut fonte = FonteMediaFoundation::abrir(&simples).expect("abrir um caminho comprido sem prefixo");
     assert!(perto(rms(&fonte.ler(0.0, 1.0).unwrap()), NIVEL_TOM, 0.05));
 }
 
@@ -304,16 +320,18 @@ fn transcrever_um_wav_real_entrega_o_audio_inteiro_ao_motor() {
     let mut fonte = FonteMediaFoundation::abrir(&wav).unwrap();
     let mut motor = MotorQueConta { amostras: 0, nivel: 0.0 };
     let segs = transcrever(&mut fonte, &mut motor, "", IdiomaAula::Portugues, &|_| {}, &AtomicBool::new(false)).unwrap();
-    assert_eq!(segs.len(), 1);
+    assert_eq!(segs.segmentos.len(), 1);
     assert!((motor.amostras as i64 - 64_000).abs() < 800, "{}", motor.amostras);
     assert!(perto(motor.nivel, NIVEL_TOM, 0.05), "{}", motor.nivel);
 }
 
 // ---------------------------------------------------------------------------
-// MP4 sem faixa de áudio (gerado com o sink writer; precisa do codificador H.264 do Windows)
+// MP4 gerados com o sink writer do Windows (AAC e, se houver codificador, H.264)
 // ---------------------------------------------------------------------------
 
-fn gerar_mp4_sem_som(caminho: &Path) -> Result<(), String> {
+/// Escreve um MP4 com `segundos` de duração. `audio`: sinal mono (tempo em segundos -> amostra) que se grava em
+/// AAC estéreo a 44,1 kHz; `video`: fotogramas pretos de 1 por segundo em H.264.
+fn gerar_mp4(caminho: &Path, segundos: u32, audio: Option<&dyn Fn(f64) -> f32>, video: bool) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Media::MediaFoundation::*;
@@ -324,18 +342,19 @@ fn gerar_mp4_sem_som(caminho: &Path) -> Result<(), String> {
     }
     const LARGURA: u32 = 320;
     const ALTURA: u32 = 240;
-    const FOTOGRAMAS: i64 = 30;
-    const HNS_POR_FOTOGRAMA: i64 = 10_000_000 / 15;
+    const HNS_SEGUNDO: i64 = 10_000_000;
+    const TAXA: u32 = 44_100;
 
     let url: Vec<u16> = caminho.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: tudo o que se passa são objetos COM válidos e buffers que vivem até ao fim de cada chamada;
-    // o par Startup/Shutdown e CoInitialize/CoUninitialize fecha-se no fim, na mesma thread.
+    // os pares Startup/Shutdown e CoInitialize/CoUninitialize fecham-se no fim, na mesma thread.
     unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).map_err(|e| e.message())?;
         let resultado = (|| -> Result<(), windows::core::Error> {
             let escritor = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None::<&IMFByteStream>, None::<&IMFAttributes>)?;
-            let preparar = |subtipo: &windows::core::GUID, com_debito: bool| -> Result<IMFMediaType, windows::core::Error> {
+
+            let tipo_video = |subtipo: &windows::core::GUID, com_debito: bool| -> Result<IMFMediaType, windows::core::Error> {
                 let t = MFCreateMediaType()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 t.SetGUID(&MF_MT_SUBTYPE, subtipo)?;
@@ -344,29 +363,68 @@ fn gerar_mp4_sem_som(caminho: &Path) -> Result<(), String> {
                 }
                 t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
                 t.SetUINT64(&MF_MT_FRAME_SIZE, pacote(LARGURA, ALTURA))?;
-                t.SetUINT64(&MF_MT_FRAME_RATE, pacote(15, 1))?;
+                t.SetUINT64(&MF_MT_FRAME_RATE, pacote(1, 1))?;
                 t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pacote(1, 1))?;
                 Ok(t)
             };
-            let indice = escritor.AddStream(&preparar(&MFVideoFormat_H264, true)?)?;
-            escritor.SetInputMediaType(indice, &preparar(&MFVideoFormat_NV12, false)?, None::<&IMFAttributes>)?;
-            escritor.BeginWriting()?;
-            let tamanho = LARGURA * ALTURA * 3 / 2;
-            for i in 0..FOTOGRAMAS {
-                let buffer = MFCreateMemoryBuffer(tamanho)?;
+            let tipo_audio = |subtipo: &windows::core::GUID, alinhamento: u32, bytes_por_s: u32| -> Result<IMFMediaType, windows::core::Error> {
+                let t = MFCreateMediaType()?;
+                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                t.SetGUID(&MF_MT_SUBTYPE, subtipo)?;
+                t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, TAXA)?;
+                t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, alinhamento)?;
+                t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_por_s)?;
+                Ok(t)
+            };
+            let amostra_de = |bytes: &[u8], tempo: i64| -> Result<IMFSample, windows::core::Error> {
+                let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
                 let mut ptr: *mut u8 = std::ptr::null_mut();
                 buffer.Lock(&mut ptr, None, None)?;
-                // NV12 preto: luma 16, crominância 128.
-                let luma = (LARGURA * ALTURA) as usize;
-                std::ptr::write_bytes(ptr, 16, luma);
-                std::ptr::write_bytes(ptr.add(luma), 128, tamanho as usize - luma);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
                 buffer.Unlock()?;
-                buffer.SetCurrentLength(tamanho)?;
-                let amostra = MFCreateSample()?;
-                amostra.AddBuffer(&buffer)?;
-                amostra.SetSampleTime(i * HNS_POR_FOTOGRAMA)?;
-                amostra.SetSampleDuration(HNS_POR_FOTOGRAMA)?;
-                escritor.WriteSample(indice, &amostra)?;
+                buffer.SetCurrentLength(bytes.len() as u32)?;
+                let a = MFCreateSample()?;
+                a.AddBuffer(&buffer)?;
+                a.SetSampleTime(tempo)?;
+                a.SetSampleDuration(HNS_SEGUNDO)?;
+                Ok(a)
+            };
+
+            let indice_video = if video {
+                let i = escritor.AddStream(&tipo_video(&MFVideoFormat_H264, true)?)?;
+                escritor.SetInputMediaType(i, &tipo_video(&MFVideoFormat_NV12, false)?, None::<&IMFAttributes>)?;
+                Some(i)
+            } else {
+                None
+            };
+            let indice_audio = if audio.is_some() {
+                let i = escritor.AddStream(&tipo_audio(&MFAudioFormat_AAC, 1, 16_000)?)?;
+                escritor.SetInputMediaType(i, &tipo_audio(&MFAudioFormat_PCM, 4, TAXA * 4)?, None::<&IMFAttributes>)?;
+                Some(i)
+            } else {
+                None
+            };
+            escritor.BeginWriting()?;
+
+            let mut preto = vec![16u8; (LARGURA * ALTURA) as usize];
+            preto.extend(std::iter::repeat(128u8).take((LARGURA * ALTURA / 2) as usize));
+            for seg in 0..i64::from(segundos) {
+                let tempo = seg * HNS_SEGUNDO;
+                if let (Some(i), Some(f)) = (indice_audio, audio) {
+                    let mut pcm: Vec<u8> = Vec::with_capacity(TAXA as usize * 4);
+                    for n in 0..TAXA {
+                        let t = seg as f64 + f64::from(n) / f64::from(TAXA);
+                        let v = (f(t).clamp(-1.0, 1.0) * 32767.0) as i16;
+                        pcm.extend_from_slice(&v.to_le_bytes());
+                        pcm.extend_from_slice(&v.to_le_bytes());
+                    }
+                    escritor.WriteSample(i, &amostra_de(&pcm, tempo)?)?;
+                }
+                if let Some(i) = indice_video {
+                    escritor.WriteSample(i, &amostra_de(&preto, tempo)?)?;
+                }
             }
             escritor.Finalize()
         })();
@@ -378,11 +436,125 @@ fn gerar_mp4_sem_som(caminho: &Path) -> Result<(), String> {
     }
 }
 
+/// MP4 com AAC (e vídeo H.264 preto, se o Windows o codificar). Se não conseguir o AAC, o teste FALHA (não salta).
+fn gerar_aac(caminho: &Path, segundos: u32, sinal: &dyn Fn(f64) -> f32) {
+    if let Err(e) = gerar_mp4(caminho, segundos, Some(sinal), true) {
+        eprintln!("sem vídeo H.264 neste Windows ({e}): o MP4 de teste leva só o AAC");
+        gerar_mp4(caminho, segundos, Some(sinal), false).expect("gerar o MP4 com AAC (o Windows tem de codificar AAC)");
+    }
+}
+
+fn seno(freq: f64, amplitude: f32, t: f64) -> f32 {
+    amplitude * (2.0 * std::f64::consts::PI * freq * t).sin() as f32
+}
+
+#[test]
+fn aac_em_mp4_posicao_da_transicao_depois_de_saltar() {
+    let pasta = Pasta::nova();
+    let mp4 = pasta.ficheiro("aula aac.mp4");
+    // 0–10 s silêncio, depois um tom até aos 30 s.
+    gerar_aac(&mp4, 30, &|t| if t < 10.0 { 0.0 } else { seno(440.0, 0.5, t) });
+    let mut fonte = FonteMediaFoundation::abrir(&mp4).expect("abrir o MP4");
+    assert!(perto(fonte.duracao() as f32, 30.0, 0.5), "duração {}", fonte.duracao());
+
+    // Lê de 8 s a 12 s: a transição fica 2 s (32 000 amostras) depois do início pedido.
+    let a = fonte.ler(8.0, 4.0).unwrap();
+    assert!((a.len() as i64 - 64_000).abs() < 1_600, "{} amostras", a.len());
+    let primeira_com_tom = a.chunks(160).position(|j| rms(j) > 0.15).expect("tem de haver tom") * 160;
+    // O AAC tem um atraso do codificador (~50 ms): margem de 100 ms para cada lado.
+    assert!((primeira_com_tom as i64 - 32_000).abs() <= 1_600, "o tom começou na amostra {primeira_com_tom}, esperava ~32000");
+    assert!(rms(&a[..30_000]) < 0.03, "antes do tom: {}", rms(&a[..30_000]));
+    assert!(perto(rms(&a[34_000..62_000]), NIVEL_TOM, 0.07), "depois do tom: {}", rms(&a[34_000..62_000]));
+}
+
+#[test]
+fn aac_em_mp4_ler_em_dois_blocos_da_o_mesmo_que_ler_de_seguida() {
+    let pasta = Pasta::nova();
+    let mp4 = pasta.ficheiro("aula aac.mp4");
+    // A frequência muda de 5 em 5 s: um desvio na junção dos blocos veria-se.
+    gerar_aac(&mp4, 60, &|t| seno(300.0 + 100.0 * (t / 5.0).floor(), 0.5, t));
+    let mut fonte = FonteMediaFoundation::abrir(&mp4).expect("abrir o MP4");
+
+    let inteiro = fonte.ler(0.0, 40.0).unwrap();
+    let mut em_dois = fonte.ler(0.0, 20.0).unwrap();
+    em_dois.extend(fonte.ler(20.0, 20.0).unwrap());
+    assert!((inteiro.len() as i64 - 640_000).abs() < 1_600, "{}", inteiro.len());
+    assert!((inteiro.len() as i64 - em_dois.len() as i64).abs() <= 160, "{} contra {}", inteiro.len(), em_dois.len());
+    // Tolerância declarada: 0,05 de diferença máxima por amostra (amplitude 0,5), à parte uma janela de 10 ms
+    // em volta da junção (aos 20 s, amostra 320 000), onde o descodificador pode diferir mais.
+    let n = inteiro.len().min(em_dois.len());
+    let pior = (0..n)
+        .filter(|i| i.abs_diff(320_000) > 160)
+        .map(|i| (inteiro[i] - em_dois[i]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(pior < 0.05, "diferença máxima {pior}");
+}
+
+/// Motor que procura marcadores (rajadas de 0,5 s muito mais fortes que o resto) e devolve um segmento em cada um.
+struct MotorDeMarcadores {
+    blocos: usize,
+    total: usize,
+}
+
+impl Reconhecedor for MotorDeMarcadores {
+    fn transcrever(&mut self, amostras: &[f32], _: &str, _: &str, _: &dyn Fn(f32), _: &AtomicBool) -> Result<Vec<Segmento>, ErroMotor> {
+        self.blocos += 1;
+        self.total += amostras.len();
+        let mut segs = Vec::new();
+        let mut i = 0;
+        let janela = 1_600;
+        while i + janela <= amostras.len() {
+            if rms(&amostras[i..i + janela]) > 0.4 {
+                let inicio = i;
+                while i + janela <= amostras.len() && rms(&amostras[i..i + janela]) > 0.4 {
+                    i += janela;
+                }
+                let (a, b) = (inicio as f64 / 16_000.0, i as f64 / 16_000.0);
+                segs.push(Segmento { inicio: a, fim: b, texto: format!("marcador {}", segs.len() + 1000 * self.blocos), orador: None, extra: Default::default() });
+            } else {
+                i += janela;
+            }
+        }
+        Ok(segs)
+    }
+}
+
+#[test]
+fn transcrever_mais_de_320_s_de_aac_com_marcadores_dos_dois_lados_do_corte() {
+    let pasta = Pasta::nova();
+    let mp4 = pasta.ficheiro("aula longa.mp4");
+    // Tom fraco; pausa aos 305–306 s (aí cai o corte, ~305,05 s); rajadas fortes de 0,5 s aos 100, 304, 307 e 395 s.
+    let rajadas = [100.0, 304.0, 307.0, 395.0];
+    gerar_aac(&mp4, 400, &|t| {
+        if (305.0..306.0).contains(&t) {
+            0.0
+        } else if rajadas.iter().any(|r| t >= *r && t < *r + 0.5) {
+            seno(1000.0, 0.8, t)
+        } else {
+            seno(440.0, 0.2, t)
+        }
+    });
+    let mut fonte = FonteMediaFoundation::abrir(&mp4).expect("abrir o MP4");
+    let mut motor = MotorDeMarcadores { blocos: 0, total: 0 };
+    let res = transcrever(&mut fonte, &mut motor, "", IdiomaAula::Portugues, &|_| {}, &AtomicBool::new(false)).unwrap();
+
+    assert_eq!(motor.blocos, 2, "esperava 2 blocos");
+    assert!((res.duracao_lida - 400.0).abs() < 1.0, "{}", res.duracao_lida);
+    assert!((motor.total as i64 - 6_400_000).abs() < 16_000, "{} amostras no total", motor.total);
+    // Cada rajada aparece uma vez (nenhuma perdida nem repetida no corte), no sítio certo (±0,15 s; as
+    // rajadas de 0,5 s com janelas de 0,1 s dão uma margem de 0,1 s mais o atraso do AAC).
+    assert_eq!(res.segmentos.len(), 4, "{:?}", res.segmentos);
+    for (seg, esperado) in res.segmentos.iter().zip(rajadas) {
+        assert!((seg.inicio - esperado).abs() < 0.15, "rajada em {}, esperava {esperado}", seg.inicio);
+        assert!((seg.fim - esperado - 0.5).abs() < 0.2, "fim em {}, esperava {}", seg.fim, esperado + 0.5);
+    }
+}
+
 #[test]
 fn mp4_sem_faixa_de_audio_da_sem_som() {
     let pasta = Pasta::nova();
     let mp4 = pasta.ficheiro("só imagem.mp4");
-    if let Err(e) = gerar_mp4_sem_som(&mp4) {
+    if let Err(e) = gerar_mp4(&mp4, 3, None, true) {
         // Sem o codificador H.264 do Windows (imagens de servidor sem Media Foundation) não há como fabricar
         // o vídeo: o caso fica por verificar neste computador, e diz-se alto em vez de passar calado.
         eprintln!("SALTADO: não foi possível gerar o MP4 sem som ({e})");

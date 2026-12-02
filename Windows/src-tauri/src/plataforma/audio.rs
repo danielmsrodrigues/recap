@@ -33,6 +33,10 @@ const MAX_LEITURAS_VAZIAS: u32 = 20_000;
 const MAX_FLUXOS: u32 = 128;
 /// Maior caminho que o Media Foundation aceita por URL (MAX_PATH, com o zero final).
 const MAX_PATH: usize = 260;
+/// Segundos antes de `inicio` onde se salta, para o descodificador aquecer.
+const PRE_ROLO: f64 = 1.0;
+/// Quantas vezes se repete o pedido de formato quando muda a meio da leitura.
+const MAX_REPEDIDOS: u32 = 3;
 
 const RPC_E_CHANGED_MODE: HRESULT = HRESULT(0x8001_0106_u32 as i32);
 /// ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
@@ -124,10 +128,11 @@ fn hex(e: &Error) -> String {
 }
 
 /// O que o utilizador deve ler quando o Media Foundation falha. `codec`: o formato em causa (para a mensagem);
-/// `comprimido`: se a faixa precisa de descodificador (se já é PCM, a falta de um formato não é falta de codec).
-fn classificar(e: &Error, codec: &str, comprimido: bool) -> ErroAudio {
+/// Só a falta de um descodificador (ou de um leitor do contentor) é `CodecEmFalta`: `MF_E_INVALIDMEDIATYPE` quer
+/// dizer que havia descodificador e recusou o formato pedido, o que é outro problema (`NaoLido`, com o código).
+fn classificar(e: &Error, codec: &str) -> ErroAudio {
     let c = e.code();
-    if c == MF_E_TOPO_CODEC_NOT_FOUND || c == MF_E_UNSUPPORTED_BYTESTREAM_TYPE || (c == MF_E_INVALIDMEDIATYPE && comprimido) {
+    if c == MF_E_TOPO_CODEC_NOT_FOUND || c == MF_E_UNSUPPORTED_BYTESTREAM_TYPE {
         return ErroAudio::CodecEmFalta(codec.to_string());
     }
     if let Some((_, m)) = WIN32_ERROS.iter().find(|(n, _)| hr_win32(*n) == c) {
@@ -176,7 +181,6 @@ pub struct FonteMediaFoundation {
     canais: usize,
     duracao: f64,
     codec: String,
-    comprimido: bool,
     _plataforma: Plataforma,
     /// A fonte pertence à thread que a abriu.
     _fixa: PhantomData<*const ()>,
@@ -193,19 +197,19 @@ impl FonteMediaFoundation {
         }
         let plataforma = Plataforma::iniciar()?;
         let formato = nome_do_formato(caminho);
-        let (leitor, fluxo) = criar_leitor(caminho).map_err(|e| classificar(&e, &formato, true))?;
+        let (leitor, fluxo) = criar_leitor(caminho).map_err(|e| classificar(&e, &formato))?;
 
         // Só o áudio: nenhum fotograma é descodificado.
         // SAFETY: o leitor é válido; os índices especiais são constantes do Media Foundation (negativos, em u32).
         unsafe { leitor.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false) }
-            .map_err(|e| classificar(&e, &formato, true))?;
+            .map_err(|e| classificar(&e, &formato))?;
         let (indice, subtipo) = primeira_faixa_de_audio(&leitor)?;
         // SAFETY: como acima.
-        unsafe { leitor.SetStreamSelection(indice, true) }.map_err(|e| classificar(&e, &formato, true))?;
+        unsafe { leitor.SetStreamSelection(indice, true) }.map_err(|e| classificar(&e, &formato))?;
         let codec = nome_do_codec(&subtipo);
-        let comprimido = subtipo != MFAudioFormat_PCM && subtipo != MFAudioFormat_Float;
 
-        let duracao = duracao_em_segundos(&leitor).map_err(|e| classificar(&e, &codec, comprimido))?;
+        // Sem duração declarada (ou ilegível) abre-se na mesma: lê-se até ao fim verdadeiro do áudio.
+        let duracao = duracao_em_segundos(&leitor).unwrap_or(0.0);
         let mut fonte = FonteMediaFoundation {
             leitor,
             _fluxo: fluxo,
@@ -213,7 +217,6 @@ impl FonteMediaFoundation {
             canais: 1,
             duracao,
             codec,
-            comprimido,
             _plataforma: plataforma,
             _fixa: PhantomData,
         };
@@ -232,29 +235,40 @@ impl FonteMediaFoundation {
         for canais in tentativas {
             match pedir_saida(&self.leitor, self.indice, canais) {
                 Ok(()) => {
-                    let (c, taxa) = formato_atual(&self.leitor, self.indice)
-                        .map_err(|e| classificar(&e, &self.codec, self.comprimido))?;
-                    if taxa != TAXA_HZ || c == 0 {
+                    let f = formato_atual(&self.leitor, self.indice).map_err(|e| classificar(&e, &self.codec))?;
+                    if !f.serve() {
                         return Err(ErroAudio::NaoLido(format!(
-                            "O Windows entregou áudio a {taxa} Hz e {c} canais em vez de 16 kHz."
+                            "O Windows entregou áudio a {} Hz, {} canais, {} bits{} em vez de f32 a 16 kHz.",
+                            f.taxa,
+                            f.canais,
+                            f.bits,
+                            if f.decimal { " (decimal)" } else { " (inteiro)" }
                         )));
                     }
-                    self.canais = c as usize;
+                    self.canais = f.canais as usize;
                     return Ok(());
                 }
                 // Um erro de codec é definitivo; outro (formato recusado) pode ceder a mais canais.
-                Err(e) if e.code() == MF_E_TOPO_CODEC_NOT_FOUND => return Err(classificar(&e, &self.codec, self.comprimido)),
+                Err(e) if e.code() == MF_E_TOPO_CODEC_NOT_FOUND => return Err(classificar(&e, &self.codec)),
                 Err(e) => ultimo = Some(e),
             }
         }
         Err(match ultimo {
-            Some(e) => classificar(&e, &self.codec, self.comprimido),
+            Some(e) => classificar(&e, &self.codec),
             None => ErroAudio::NaoLido("O Windows não aceitou o formato de áudio pedido.".into()),
         })
     }
 
+    /// Posiciona o leitor `PRE_ROLO` segundos antes da amostra absoluta `amostra` (sem passar do início).
+    fn saltar(&self, amostra: i64) -> Result<(), ErroAudio> {
+        let segundos = (amostra as f64 / f64::from(TAXA_HZ) - PRE_ROLO).max(0.0);
+        let destino = position((segundos * CEM_NS) as i64);
+        // SAFETY: GUID_NULL e o PROPVARIANT (VT_I8, sem recursos a libertar) vivem até ao fim da chamada.
+        unsafe { self.leitor.SetCurrentPosition(&GUID::zeroed(), &destino) }.map_err(|e| self.erro(&e))
+    }
+
     fn erro(&self, e: &Error) -> ErroAudio {
-        classificar(e, &self.codec, self.comprimido)
+        classificar(e, &self.codec)
     }
 }
 
@@ -272,14 +286,14 @@ impl FonteAudio for FonteMediaFoundation {
         let primeira = (inicio * f64::from(TAXA_HZ)).round() as i64;
         let fim = primeira + pedidas as i64;
 
-        // Salta para o ponto-chave anterior; as amostras antes de `inicio` cortam-se mais abaixo, pelo tempo.
-        let destino = position((inicio * CEM_NS) as i64);
-        // SAFETY: GUID_NULL e o PROPVARIANT (VT_I8, sem recursos a libertar) vivem até ao fim da chamada.
-        unsafe { self.leitor.SetCurrentPosition(&GUID::zeroed(), &destino) }.map_err(|e| self.erro(&e))?;
+        // Salta um pouco antes de `inicio`: os descodificadores (AAC, MP3…) precisam de um pré-rolo para a
+        // primeira amostra sair certa. As amostras antes de `inicio` cortam-se mais abaixo, pelo tempo.
+        self.saltar(primeira)?;
 
         let mut saida: Vec<f32> = Vec::with_capacity(pedidas.min(TAXA_HZ as usize * 400));
         let mut cursor = primeira; // índice absoluto da próxima amostra a escrever
         let mut vazias = 0u32;
+        let mut refeitos = 0u32;
         while cursor < fim {
             let mut flags = 0u32;
             let mut tempo = 0i64;
@@ -294,8 +308,21 @@ impl FonteAudio for FonteMediaFoundation {
                 return Err(ErroAudio::NaoLido("O Windows falhou a meio da leitura do áudio.".into()));
             }
             if f & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 != 0 {
-                // O formato de saída mudou a meio (outra faixa do contentor, outro número de canais): repede-se.
-                self.pedir_formato()?;
+                // O formato de saída mudou a meio. Se continua f32 a 16 kHz, só mudou o número de canais e a
+                // amostra que já temos serve. Senão, ela é de um formato que não sabemos ler: deita-se fora,
+                // repede-se o formato e volta-se a `cursor` (o que já se juntou fica, o resto relê-se).
+                let atual = formato_atual(&self.leitor, self.indice).map_err(|e| self.erro(&e))?;
+                if atual.serve() {
+                    self.canais = atual.canais as usize;
+                } else {
+                    refeitos += 1;
+                    if refeitos > MAX_REPEDIDOS {
+                        return Err(ErroAudio::NaoLido("O formato do áudio mudou várias vezes a meio do ficheiro.".into()));
+                    }
+                    self.pedir_formato()?;
+                    self.saltar(cursor)?;
+                    continue;
+                }
             }
             if f & MF_SOURCE_READERF_STREAMTICK.0 != 0 && amostra.is_none() {
                 // Buraco na faixa até `tempo`: silêncio.
@@ -386,10 +413,17 @@ fn criar_leitor(caminho: &Path) -> Result<(IMFSourceReader, Option<IMFByteStream
             Err(e) => return Err(e),
         }
     }
-    let fluxo = fluxo_de_ficheiro(caminho)?;
+    let fluxo = fluxo_de_ficheiro(&absoluto_longo(caminho))?;
     // SAFETY: o fluxo é válido.
     let leitor = unsafe { MFCreateSourceReaderFromByteStream(&fluxo, None::<&IMFAttributes>) }?;
     Ok((leitor, Some(fluxo)))
+}
+
+/// Caminho absoluto com o prefixo `\\?\` (ou `\\?\UNC\`): um `C:\…` com mais de 260 caracteres, como o que
+/// um diálogo de ficheiros dá, só se abre assim.
+fn absoluto_longo(caminho: &Path) -> std::path::PathBuf {
+    let absoluto = std::path::absolute(caminho).unwrap_or_else(|_| caminho.to_path_buf());
+    nucleo::disco::caminho_fs(&absoluto)
 }
 
 /// `IMFByteStream` sobre o ficheiro aberto sem exclusividade; o nome do ficheiro ajuda o Windows a reconhecer o formato.
@@ -454,11 +488,31 @@ fn canais_nativos(leitor: &IMFSourceReader, indice: u32) -> Option<u32> {
     unsafe { tipo.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }.ok()
 }
 
-fn formato_atual(leitor: &IMFSourceReader, indice: u32) -> Result<(u32, u32), Error> {
+/// O formato que o leitor entrega neste momento.
+struct FormatoSaida {
+    canais: u32,
+    taxa: u32,
+    bits: u32,
+    decimal: bool,
+}
+
+impl FormatoSaida {
+    /// É o que se pediu (f32, 16 kHz) com pelo menos um canal.
+    fn serve(&self) -> bool {
+        self.decimal && self.bits == 32 && self.taxa == TAXA_HZ && self.canais > 0
+    }
+}
+
+fn formato_atual(leitor: &IMFSourceReader, indice: u32) -> Result<FormatoSaida, Error> {
     // SAFETY: o leitor e o tipo são válidos.
     unsafe {
         let tipo = leitor.GetCurrentMediaType(indice)?;
-        Ok((tipo.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?, tipo.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?))
+        Ok(FormatoSaida {
+            canais: tipo.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?,
+            taxa: tipo.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?,
+            bits: tipo.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(0),
+            decimal: tipo.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|g| g == MFAudioFormat_Float),
+        })
     }
 }
 

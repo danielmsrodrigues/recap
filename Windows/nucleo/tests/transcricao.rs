@@ -4,6 +4,7 @@
 use nucleo::motor::{ErroMotor, Reconhecedor};
 use nucleo::transcricao::{
     limpar, para_mono, ponto_de_corte, prompt_do_glossario, transcrever, ErroAudio, ErroTranscricao, FonteAudio, IdiomaAula,
+    ResultadoTranscricao,
 };
 use nucleo::Segmento;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -228,7 +229,7 @@ fn correr(
     motor: &mut MotorFalso,
     idioma: IdiomaAula,
     cancelado: &AtomicBool,
-) -> (Result<Vec<Segmento>, ErroTranscricao>, Vec<f64>) {
+) -> (Result<ResultadoTranscricao, ErroTranscricao>, Vec<f64>) {
     let visto = Mutex::new(vec![]);
     let r = transcrever(fonte, motor, "tensor = tensor", idioma, &|p| visto.lock().unwrap().push(p), cancelado);
     (r, visto.into_inner().unwrap())
@@ -241,14 +242,16 @@ fn blocos_de_300_s_com_margem_de_20_cortados_na_pausa_e_tempos_somados() {
     let mut motor = MotorFalso::default();
     let cancelado = AtomicBool::new(false);
     let (r, progresso) = correr(&mut fonte, &mut motor, IdiomaAula::Portugues, &cancelado);
-    let segs = r.unwrap();
+    let resultado = r.unwrap();
+    let segs = resultado.segmentos;
+    assert!((resultado.duracao_lida - 700.0).abs() < 1e-6, "{}", resultado.duracao_lida);
 
     assert_eq!(fonte.pedidos.len(), 3);
     assert_eq!(fonte.pedidos[0], (0.0, 320.0));
     assert_eq!(fonte.pedidos[1].1, 320.0);
     assert!((fonte.pedidos[1].0 - 305.05).abs() < 1e-6, "{:?}", fonte.pedidos);
     assert!((fonte.pedidos[2].0 - 610.1).abs() < 1e-6, "{:?}", fonte.pedidos);
-    assert!((fonte.pedidos[2].1 - (700.0 - 610.1)).abs() < 1e-6);
+    assert_eq!(fonte.pedidos[2].1, 320.0); // pede sempre o bloco todo: quem acaba o áudio é a leitura curta
 
     let chamadas = motor.chamadas.lock().unwrap();
     assert_eq!(chamadas.len(), 3);
@@ -275,8 +278,8 @@ fn audio_curto_e_um_so_bloco_sem_corte() {
     let mut fonte = FonteFalsa::nova(60.0, &[]);
     let mut motor = MotorFalso::default();
     let (r, _) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
-    assert_eq!(r.unwrap().len(), 1);
-    assert_eq!(fonte.pedidos, vec![(0.0, 60.0)]);
+    assert_eq!(r.unwrap().segmentos.len(), 1);
+    assert_eq!(fonte.pedidos, vec![(0.0, 320.0)]);
     assert_eq!(motor.chamadas.lock().unwrap()[0].0, 60 * TAXA);
 }
 
@@ -300,7 +303,7 @@ fn segmentos_ficam_dentro_do_bloco() {
         ..Default::default()
     };
     let (r, _) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
-    let segs = r.unwrap();
+    let segs = r.unwrap().segmentos;
     assert_eq!(segs.len(), 2);
     assert_eq!((segs[0].inicio, segs[0].fim), (0.0, 1.0));
     assert_eq!((segs[1].inicio, segs[1].fim), (8.0, 10.0));
@@ -360,7 +363,9 @@ fn contentor_mais_longo_que_o_audio_acaba_sem_andar_em_ciclo() {
     fonte.audio_real = 100.0;
     let mut motor = MotorFalso::default();
     let (r, progresso) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
-    assert_eq!(r.unwrap().len(), 1);
+    let res = r.unwrap();
+    assert_eq!(res.segmentos.len(), 1);
+    assert!((res.duracao_lida - 100.0).abs() < 1e-6);
     assert_eq!(fonte.pedidos.len(), 1);
     assert_eq!(*progresso.last().unwrap(), 1.0);
 }
@@ -371,7 +376,7 @@ fn zero_amostras_a_meio_para_e_guarda_o_que_ja_havia() {
     fonte.vazia_apos = Some(1);
     let mut motor = MotorFalso::default();
     let (r, _) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
-    assert_eq!(r.unwrap().len(), 1);
+    assert_eq!(r.unwrap().segmentos.len(), 1);
     assert_eq!(fonte.pedidos.len(), 2);
 }
 
@@ -437,4 +442,62 @@ fn mono_faz_a_media_dos_canais() {
     assert_eq!(para_mono(&[0.1, 0.2], 1), vec![0.1, 0.2]);
     assert_eq!(para_mono(&[0.5, 0.5, 0.9], 2), vec![0.5]);
     assert_eq!(para_mono(&[0.5, 0.5], 0), Vec::<f32>::new());
+}
+
+// ---------------------------------------------------------------------------
+// A duração declarada não manda: lê-se até ao fim real do áudio
+// ---------------------------------------------------------------------------
+
+fn amostras_vistas(motor: &MotorFalso) -> usize {
+    motor.chamadas.lock().unwrap().iter().map(|(n, _, _)| *n).sum()
+}
+
+#[test]
+fn duracao_declarada_zero_le_o_audio_todo() {
+    let mut fonte = FonteFalsa::nova(0.0, &[]);
+    fonte.audio_real = 700.0;
+    let mut motor = MotorFalso::default();
+    let (r, progresso) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
+    let res = r.unwrap();
+    assert!((res.duracao_lida - 700.0).abs() < 1e-6, "{}", res.duracao_lida);
+    assert_eq!(amostras_vistas(&motor), 700 * TAXA);
+    assert!(progresso.windows(2).all(|w| w[0] <= w[1]));
+    assert!(progresso.iter().all(|p| p.is_finite() && (0.0..=1.0).contains(p)));
+    assert_eq!(*progresso.last().unwrap(), 1.0);
+}
+
+#[test]
+fn duracao_declarada_curta_demais_nao_perde_o_resto_da_aula() {
+    let mut fonte = FonteFalsa::nova(100.0, &[]);
+    fonte.audio_real = 700.0;
+    let mut motor = MotorFalso::default();
+    let (r, progresso) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
+    let res = r.unwrap();
+    assert!((res.duracao_lida - 700.0).abs() < 1e-6);
+    assert_eq!(amostras_vistas(&motor), 700 * TAXA);
+    // Nunca chega a 1 antes do fim, mesmo passando da duração declarada.
+    assert!(progresso[..progresso.len() - 1].iter().all(|p| *p < 1.0), "{progresso:?}");
+    assert_eq!(*progresso.last().unwrap(), 1.0);
+}
+
+#[test]
+fn duracao_declarada_longa_demais_acaba_no_fim_real() {
+    let mut fonte = FonteFalsa::nova(5000.0, &[]);
+    fonte.audio_real = 400.0;
+    let mut motor = MotorFalso::default();
+    let (r, _) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
+    assert!((r.unwrap().duracao_lida - 400.0).abs() < 1e-6);
+    assert_eq!(amostras_vistas(&motor), 400 * TAXA);
+}
+
+#[test]
+fn multiplos_exatos_do_bloco_nao_perdem_nem_repetem_audio() {
+    for segundos in [300.0, 320.0, 640.0, 960.0] {
+        let mut fonte = FonteFalsa::nova(segundos, &[]);
+        let mut motor = MotorFalso::default();
+        let (r, _) = correr(&mut fonte, &mut motor, IdiomaAula::Espanhol, &AtomicBool::new(false));
+        let res = r.unwrap();
+        assert!((res.duracao_lida - segundos).abs() < 1e-6, "{segundos}: {}", res.duracao_lida);
+        assert_eq!(amostras_vistas(&motor), segundos as usize * TAXA, "{segundos}");
+    }
 }

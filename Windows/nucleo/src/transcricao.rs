@@ -21,6 +21,8 @@ pub const MARGEM_CORTE: f64 = 20.0;
 /// num orçamento de caracteres seguro (o whisper.cpp fica com os ÚLTIMOS tokens de um prompt comprido, por
 /// isso nunca se deve passar do limite).
 pub const LIMITE_PROMPT: usize = 600;
+/// Tecto de segurança para uma fonte que nunca acaba (horas de áudio).
+const LIMITE_HORAS: f64 = 48.0;
 
 // ---------------------------------------------------------------------------
 // Idioma da aula
@@ -187,10 +189,23 @@ impl std::error::Error for ErroAudio {}
 
 /// Quem sabe tirar áudio de um ficheiro. As amostras são `f32`, 16 kHz, mono.
 pub trait FonteAudio {
-    /// Duração do ficheiro em segundos, tal como o contentor a declara.
+    /// Duração que o contentor declara, em segundos; `0` se não declara nenhuma. Serve só para o progresso:
+    /// pode ser errada (maior ou menor que o áudio verdadeiro) e quem transcreve não confia nela.
     fn duracao(&self) -> f64;
-    /// Até `duracao` segundos a partir de `inicio`. Pode devolver menos (fim do áudio) ou nada.
+    /// Até `duracao` segundos a partir de `inicio`.
+    ///
+    /// Contrato: devolve SEMPRE o que se pediu, a não ser que o áudio acabe antes. Menos amostras do que as
+    /// pedidas significa "o áudio acabou aqui" (e nenhuma, "acabou antes de `inicio`"). Um buraco no meio
+    /// do ficheiro preenche-se com silêncio; nunca se devolve uma leitura curta por causa dele.
     fn ler(&mut self, inicio: f64, duracao: f64) -> Result<Vec<f32>, ErroAudio>;
+}
+
+/// O que sai de uma transcrição. `duracao_lida` é o áudio que se leu de facto até ao fim: quem chama pode
+/// avisar se ficou muito aquém da duração declarada do ficheiro.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultadoTranscricao {
+    pub segmentos: Vec<Segmento>,
+    pub duracao_lida: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -234,8 +249,9 @@ impl From<ErroMotor> for ErroTranscricao {
 // Transcrever
 // ---------------------------------------------------------------------------
 
-/// Transcreve a fonte inteira por blocos. `progresso` recebe valores entre 0 e 1 que nunca recuam.
-/// `cancelado` vê-se entre blocos e passa ao motor.
+/// Transcreve a fonte inteira por blocos, até ao fim verdadeiro do áudio (uma leitura curta). `progresso`
+/// recebe valores entre 0 e 1 que nunca recuam, calculados com a duração declarada (sem ela, só se avisa o fim);
+/// só chega a 1 no fim. `cancelado` vê-se entre blocos e passa ao motor.
 pub fn transcrever(
     fonte: &mut dyn FonteAudio,
     motor: &mut dyn Reconhecedor,
@@ -243,8 +259,9 @@ pub fn transcrever(
     idioma: IdiomaAula,
     progresso: &dyn Fn(f64),
     cancelado: &AtomicBool,
-) -> Result<Vec<Segmento>, ErroTranscricao> {
-    let duracao = fonte.duracao();
+) -> Result<ResultadoTranscricao, ErroTranscricao> {
+    let declarada = fonte.duracao();
+    let declarada = if declarada.is_finite() && declarada > 0.0 { declarada } else { 0.0 };
     let prompt = prompt_do_glossario(glossario, idioma);
     let ultimo = Cell::new(0.0_f64);
     // Só deixa passar valores finitos, dentro de 0..1 e nunca menores que o último.
@@ -255,30 +272,40 @@ pub fn transcrever(
             progresso(p);
         }
     };
+    // Antes do fim não se promete 100%: a duração declarada pode estar errada.
+    let fracao = |lido: f64| if declarada > 0.0 { (lido / declarada).min(0.99) } else { 0.0 };
 
+    let pedido = JANELA + MARGEM_CORTE;
+    let esperadas = (pedido * TAXA).round() as usize;
     let mut inicio = 0.0_f64;
     let mut todos: Vec<Segmento> = Vec::new();
-    while inicio < duracao - 0.5 {
+    loop {
         if cancelado.load(Ordering::SeqCst) {
             return Err(ErroTranscricao::Cancelado);
         }
-        let pedido = (duracao - inicio).min(JANELA + MARGEM_CORTE);
+        if inicio > LIMITE_HORAS * 3600.0 {
+            break; // uma fonte que nunca acaba não prende a app para sempre
+        }
         let mut amostras = fonte.ler(inicio, pedido)?;
         if amostras.is_empty() {
             break;
         }
-        // Menos de (pedido - 1 s): o áudio acabou antes da duração do contentor; este é o último bloco.
-        let esperadas = pedido * TAXA;
-        let acabou_o_audio = (amostras.len() as f64) < esperadas - TAXA;
-        let ultimo_bloco = inicio + pedido >= duracao - 0.5;
-        if !ultimo_bloco && !acabou_o_audio {
+        // Menos do que o pedido: o áudio acabou aqui, e este é o último bloco.
+        let acabou = amostras.len() < esperadas;
+        if !acabou {
             let corte = ponto_de_corte(&amostras, (JANELA * TAXA) as usize);
             amostras.truncate(corte);
         }
         let tamanho = amostras.len() as f64 / TAXA;
         let base = inicio;
         let segs = motor
-            .transcrever(&amostras, idioma.codigo(), &prompt, &|p| avisar((base + f64::from(p) * tamanho) / duracao), cancelado)
+            .transcrever(
+                &amostras,
+                idioma.codigo(),
+                &prompt,
+                &|p| avisar(fracao(base + f64::from(p) * tamanho)),
+                cancelado,
+            )
             .map_err(ErroTranscricao::from)?;
         // O motor pode ser cancelado e ainda assim devolver o que tinha: o cancelamento manda.
         if cancelado.load(Ordering::SeqCst) {
@@ -294,19 +321,18 @@ pub fn transcrever(
             s.fim += base;
             todos.push(s);
         }
-        avisar((base + tamanho) / duracao);
-        if acabou_o_audio {
+        inicio += tamanho;
+        avisar(fracao(inicio));
+        if acabou {
             break;
         }
-        // Avança sempre: pelo menos 1 s, mesmo que o bloco tenha vindo minúsculo.
-        inicio += tamanho.max(1.0);
     }
     let segmentos = limpar(todos, idioma);
     if segmentos.is_empty() {
         return Err(ErroTranscricao::SemFala);
     }
     avisar(1.0);
-    Ok(segmentos)
+    Ok(ResultadoTranscricao { segmentos, duracao_lida: inicio })
 }
 
 // ---------------------------------------------------------------------------
