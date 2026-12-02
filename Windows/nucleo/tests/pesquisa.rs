@@ -26,7 +26,7 @@ fn aula_com(raiz: &Path, cadeira: &str, pasta: &str, titulo: &str, data: chrono:
 }
 
 fn aulas(p: &Pasta) -> Vec<Aula> {
-    Biblioteca::abrir(p.0.clone()).cadeiras("").into_iter().flat_map(|c| c.aulas).collect()
+    Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap().into_iter().flat_map(|c| c.aulas).collect()
 }
 
 #[test]
@@ -199,4 +199,37 @@ fn o_markdown_limpa_se_no_trecho() {
     aula_com(&p.0, "Álgebra", "2026-09-01_A", "T", dia(2026, 9, 1), "> **Definição — valor próprio.** $Av = \\lambda_{1} v$\n", &[]);
     let r = procurar(&aulas(&p), "valor");
     assert_eq!(r[0].trecho, "Definição — valor próprio. Av = λ1 v");
+}
+
+/// Um ficheiro que não se lê agora (a chegar da nuvem, em uso) não pode ficar "sem linhas" para sempre só
+/// porque a data e o tamanho não mudaram quando passa a ler-se.
+#[cfg(unix)]
+#[test]
+fn um_ficheiro_ilegivel_nao_fica_esquecido_quando_passa_a_ler_se() {
+    let p = Pasta::nova();
+    aula_com(&p.0, "Cálculo", "2026-09-01_A", "A", dia(2026, 9, 1), "limite nos apontamentos\n", &["el limite hablado"]);
+    let lista = aulas(&p);
+    let md = p.caminho("Cálculo/2026-09-01_A/apontamentos.md");
+    let json = p.caminho("Cálculo/2026-09-01_A/transcricao.json");
+    let (Some(g1), Some(g2)) = (SemAcesso::tirar(&md), SemAcesso::tirar(&json)) else { return };
+
+    assert!(procurar(&lista, "limite").is_empty(), "sem acesso, nada a mostrar");
+    assert!(procurar(&lista, "limite").is_empty());
+
+    // Passa a ler-se, com a mesma data de modificação e o mesmo tamanho.
+    g1.repor();
+    g2.repor();
+    let r = procurar(&lista, "limite");
+    assert_eq!(r.iter().map(|x| x.origem).collect::<Vec<_>>(), vec![Origem::Apontamentos, Origem::Transcricao]);
+}
+
+/// Um ficheiro lido que não é JSON (ou vazio) é um resultado de verdade e pode ficar em cache.
+#[test]
+fn uma_transcricao_estragada_fica_em_cache_sem_resultados() {
+    let p = Pasta::nova();
+    aula_com(&p.0, "Cálculo", "2026-09-01_A", "A", dia(2026, 9, 1), "", &[]);
+    escrever(&p.caminho("Cálculo/2026-09-01_A/transcricao.json"), "{estragado");
+    let lista = aulas(&p);
+    assert!(procurar(&lista, "limite").is_empty());
+    assert!(procurar(&lista, "limite").is_empty());
 }

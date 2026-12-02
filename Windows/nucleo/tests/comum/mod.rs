@@ -58,3 +58,33 @@ pub fn nomes_na_pasta(p: &Path) -> Vec<String> {
     v.sort();
     v
 }
+
+/// Tira todas as permissões a um ficheiro ou pasta (só em sistemas Unix) e repõe-nas ao sair. Devolve `None` se
+/// mesmo assim se consegue ler (quem corre como administrador), para o teste se calar.
+#[cfg(unix)]
+pub struct SemAcesso(PathBuf, u32);
+
+#[cfg(unix)]
+impl SemAcesso {
+    pub fn tirar(caminho: &Path) -> Option<SemAcesso> {
+        use std::os::unix::fs::PermissionsExt;
+        let antes = fs::metadata(caminho).unwrap().permissions().mode();
+        fs::set_permissions(caminho, fs::Permissions::from_mode(0o000)).unwrap();
+        let g = SemAcesso(caminho.to_path_buf(), antes);
+        let le = if caminho.is_dir() { fs::read_dir(caminho).is_ok() } else { fs::read(caminho).is_ok() };
+        if le {
+            None
+        } else {
+            Some(g)
+        }
+    }
+    pub fn repor(self) {}
+}
+
+#[cfg(unix)]
+impl Drop for SemAcesso {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+}

@@ -293,13 +293,13 @@ fn pasta_da_aula() {
     let dia = NaiveDate::from_ymd_opt(2026, 10, 24).unwrap();
     let nome = nome_pasta_aula("Derivadas", dia);
     assert_eq!(nome, "2026-10-24_Derivadas");
-    let primeira = pasta_livre(&nome, &pasta.0);
+    let primeira = pasta_livre(&nome, &pasta.0).unwrap();
     assert_eq!(primeira, pasta.caminho("2026-10-24_Derivadas"));
     fs::create_dir(&primeira).unwrap();
-    let segunda = pasta_livre(&nome, &pasta.0);
+    let segunda = pasta_livre(&nome, &pasta.0).unwrap();
     assert_eq!(segunda, pasta.caminho("2026-10-24_Derivadas (2)"));
     fs::create_dir(&segunda).unwrap();
-    assert_eq!(pasta_livre(&nome, &pasta.0), pasta.caminho("2026-10-24_Derivadas (3)"));
+    assert_eq!(pasta_livre(&nome, &pasta.0).unwrap(), pasta.caminho("2026-10-24_Derivadas (3)"));
 }
 
 fn pergunta(texto: &str) -> PerguntaAula {

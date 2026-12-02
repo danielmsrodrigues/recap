@@ -36,7 +36,7 @@ fn uma_pasta_de_hoje_e_um_curso_so_e_nao_escreve_nada() {
     escrever_aula(&p.caminho("Cálculo/2026-09-01_Límites"), "Límites", dia(2026, 9, 1));
     let antes = nomes_na_pasta(&p.0);
 
-    let cursos = Biblioteca::abrir(p.0.clone()).cursos();
+    let cursos = Biblioteca::abrir(p.0.clone()).cursos().unwrap();
 
     assert_eq!(ids(&cursos), vec![""]);
     assert_eq!(cursos[0].nome, "O meu curso");
@@ -48,8 +48,8 @@ fn uma_pasta_de_hoje_e_um_curso_so_e_nao_escreve_nada() {
 #[test]
 fn uma_pasta_vazia_ou_inexistente_tambem_e_um_curso() {
     let p = Pasta::nova();
-    assert_eq!(ids(&Biblioteca::abrir(p.0.clone()).cursos()), vec![""]);
-    assert_eq!(ids(&Biblioteca::abrir(p.caminho("nao-existe")).cursos()), vec![""]);
+    assert_eq!(ids(&Biblioteca::abrir(p.0.clone()).cursos().unwrap()), vec![""]);
+    assert_eq!(ids(&Biblioteca::abrir(p.caminho("nao-existe")).cursos().unwrap()), vec![""]);
     assert!(!p.caminho("nao-existe").exists(), "abrir e ler não criam a pasta");
 }
 
@@ -65,7 +65,7 @@ fn cada_pasta_em_cursos_e_um_curso_e_o_recap_nao_conta() {
     fs::write(cursos_dir.join("nota.txt"), "x").unwrap();
     fs::create_dir_all(cursos_dir.join(".escondida")).unwrap();
 
-    let cursos = Biblioteca::abrir(p.0.clone()).cursos();
+    let cursos = Biblioteca::abrir(p.0.clone()).cursos().unwrap();
 
     let mut v = ids(&cursos);
     v.sort();
@@ -81,12 +81,12 @@ fn cada_pasta_em_cursos_e_um_curso_e_o_recap_nao_conta() {
 fn a_raiz_sem_cadeiras_nem_nome_nao_e_curso() {
     let p = Pasta::nova();
     curso_novo(&p.0, "Fintech360", None);
-    assert_eq!(ids(&Biblioteca::abrir(p.0.clone()).cursos()), vec!["Fintech360"]);
+    assert_eq!(ids(&Biblioteca::abrir(p.0.clone()).cursos().unwrap()), vec!["Fintech360"]);
 
     // Só o `_recap` não é uma cadeira.
     // Com nome, continua a ser um curso, mesmo sem cadeiras.
     escrever(&p.caminho("_recap/curso.json"), r#"{"nome":"Mestrado"}"#);
-    let mut v = ids(&Biblioteca::abrir(p.0.clone()).cursos());
+    let mut v = ids(&Biblioteca::abrir(p.0.clone()).cursos().unwrap());
     v.sort();
     assert_eq!(v, vec!["", "Fintech360"]);
 }
@@ -99,7 +99,7 @@ fn os_concluidos_ficam_no_fim_e_o_resto_por_nome() {
     curso_novo(&p.0, "C", Some(r#"{"nome":"Curso 10"}"#));
     curso_novo(&p.0, "D", Some(r#"{"nome":"Curso 2"}"#));
 
-    let cursos = Biblioteca::abrir(p.0.clone()).cursos();
+    let cursos = Biblioteca::abrir(p.0.clone()).cursos().unwrap();
 
     assert_eq!(nomes_de(&cursos), vec!["Curso 2", "Curso 10", "Zebra", "Antigo"]);
     assert_eq!(cursos.iter().map(|c| c.concluido).collect::<Vec<_>>(), vec![false, false, false, true]);
@@ -109,7 +109,7 @@ fn os_concluidos_ficam_no_fim_e_o_resto_por_nome() {
 fn um_estado_desconhecido_nao_estraga_o_curso() {
     let p = Pasta::nova();
     curso_novo(&p.0, "Fintech360", Some(r#"{"nome":"Fintech","estado":"em-pausa","campoDoFuturo":1}"#));
-    let c = &Biblioteca::abrir(p.0.clone()).cursos()[0];
+    let c = &Biblioteca::abrir(p.0.clone()).cursos().unwrap()[0];
     assert_eq!(c.nome, "Fintech");
     assert!(!c.concluido);
     assert_eq!(c.meta.estado.as_deref(), Some("em-pausa"));
@@ -120,7 +120,7 @@ fn um_estado_desconhecido_nao_estraga_o_curso() {
 fn um_curso_json_ilegivel_nao_derruba_o_curso_mas_diz_se() {
     let p = Pasta::nova();
     curso_novo(&p.0, "Fintech360", Some("{isto não é json"));
-    let c = &Biblioteca::abrir(p.0.clone()).cursos()[0];
+    let c = &Biblioteca::abrir(p.0.clone()).cursos().unwrap()[0];
     assert_eq!(c.nome, "Fintech360");
     assert!(matches!(c.meta_por_ler, Some(ErroDisco::Json(_))), "{:?}", c.meta_por_ler);
 }
@@ -129,7 +129,7 @@ fn um_curso_json_ilegivel_nao_derruba_o_curso_mas_diz_se() {
 fn nome_vazio_no_curso_json_usa_o_da_pasta_e_o_nome_vem_em_nfc() {
     let p = Pasta::nova();
     curso_novo(&p.0, "Gestão", Some(r#"{"nome":"   "}"#));
-    let c = &Biblioteca::abrir(p.0.clone()).cursos()[0];
+    let c = &Biblioteca::abrir(p.0.clone()).cursos().unwrap()[0];
     assert_eq!(c.nome, "Gestão");
     assert_eq!(c.id, "Gestão".nfc().collect::<String>());
 }
@@ -148,7 +148,7 @@ fn o_recap_nunca_e_cadeira_e_pastas_sem_aula_json_sao_ignoradas() {
     fs::create_dir_all(p.caminho(".escondida/2026-01-01_x")).unwrap();
     escrever(&p.caminho("solto.txt"), "x");
 
-    let cadeiras = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let cadeiras = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
 
     assert_eq!(cadeiras.iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(), vec!["Cálculo"]);
     assert_eq!(cadeiras[0].aulas.len(), 1);
@@ -161,7 +161,7 @@ fn o_recap_nunca_e_cadeira_e_pastas_sem_aula_json_sao_ignoradas() {
 fn uma_cadeira_sem_aulas_continua_a_ser_cadeira() {
     let p = Pasta::nova();
     fs::create_dir_all(p.caminho("Física")).unwrap();
-    let c = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let c = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     assert_eq!(c.len(), 1);
     assert!(c[0].aulas.is_empty());
 }
@@ -174,11 +174,11 @@ fn as_cadeiras_de_um_curso_novo_leem_se_de_la() {
     escrever_aula(&p.caminho("Cálculo/2026-09-01_A"), "A", dia(2026, 9, 1));
     let b = Biblioteca::abrir(p.0.clone());
 
-    assert_eq!(b.cadeiras("Fintech360").iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(), vec!["Pagamentos"]);
-    assert_eq!(b.cadeiras("").iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(), vec!["Cálculo"]);
-    assert!(b.cadeiras("Não existe").is_empty());
-    assert!(b.cadeiras("../Cálculo").is_empty(), "um id não sai da pasta dos cursos");
-    assert!(b.cadeiras("Fintech360/..").is_empty());
+    assert_eq!(b.cadeiras("Fintech360").unwrap().iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(), vec!["Pagamentos"]);
+    assert_eq!(b.cadeiras("").unwrap().iter().map(|c| c.nome.as_str()).collect::<Vec<_>>(), vec!["Cálculo"]);
+    assert!(b.cadeiras("Não existe").unwrap().is_empty());
+    assert!(b.cadeiras("../Cálculo").unwrap().is_empty(), "um id não sai da pasta dos cursos");
+    assert!(b.cadeiras("Fintech360/..").unwrap().is_empty());
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn as_cadeiras_ordenam_se_por_nome_com_numeros_e_acentos() {
     for n in ["Cadeira 10", "Cadeira 2", "Zoologia", "Álgebra", "algoritmos"] {
         fs::create_dir_all(p.caminho(n)).unwrap();
     }
-    let nomes: Vec<String> = Biblioteca::abrir(p.0.clone()).cadeiras("").into_iter().map(|c| c.nome).collect();
+    let nomes: Vec<String> = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap().into_iter().map(|c| c.nome).collect();
     assert_eq!(nomes, vec!["Álgebra", "algoritmos", "Cadeira 2", "Cadeira 10", "Zoologia"]);
 }
 
@@ -200,7 +200,7 @@ fn as_aulas_vem_da_mais_recente_e_o_empate_desfaz_se_pela_criacao() {
     escrever_aula_criada(&c.join("2026-09-15_M1"), "M1", dia(2026, 9, 15), dia(2026, 9, 15));
     escrever_aula_criada(&c.join("2026-09-15_M2"), "M2", dia(2026, 9, 15), dia(2026, 9, 16));
 
-    let titulos: Vec<String> = Biblioteca::abrir(p.0.clone()).cadeiras("")[0].aulas.iter().map(|a| a.meta.titulo.clone()).collect();
+    let titulos: Vec<String> = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap()[0].aulas.iter().map(|a| a.meta.titulo.clone()).collect();
 
     assert_eq!(titulos, vec!["C", "M2", "M1", "A"]);
 }
@@ -218,7 +218,7 @@ fn os_sinais_de_cada_aula_vem_dos_ficheiros() {
     escrever(&tudo.join("slides.json"), "[]");
     escrever(&tudo.join("slides-professor.pdf"), "%PDF");
 
-    let aulas = Biblioteca::abrir(p.0.clone()).cadeiras("").remove(0).aulas;
+    let aulas = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap().remove(0).aulas;
     let a = |t: &str| aulas.iter().find(|a| a.meta.titulo == t).unwrap();
 
     assert!(!a("nada").tem_transcricao && !a("nada").tem_apontamentos && !a("nada").tem_slides && !a("nada").tem_pdfs);
@@ -252,7 +252,7 @@ fn tem_pdfs_so_com_os_pdfs_do_professor() {
     escrever_aula(&m, "m", dia(2026, 9, 1));
     escrever(&m.join("materiais/slides-professor.pdf"), "%PDF");
 
-    let aulas = Biblioteca::abrir(p.0.clone()).cadeiras("").remove(0).aulas;
+    let aulas = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap().remove(0).aulas;
     for (n, _, esperado) in casos {
         let a = aulas.iter().find(|a| a.meta.titulo == n).unwrap();
         assert_eq!(a.tem_pdfs, esperado, "aula {n}");
@@ -270,7 +270,7 @@ fn tem_guia_so_com_o_programa_pdf_na_cadeira() {
     escrever(&p.caminho("Sem/guia.pdf"), "%PDF");
     fs::create_dir_all(p.caminho("Pasta/programa.pdf")).unwrap(); // uma pasta com esse nome também não
 
-    let cadeiras = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let cadeiras = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     let guia = |n: &str| cadeiras.iter().find(|c| c.nome == n).unwrap().tem_guia;
     assert!(guia("Com"));
     assert!(!guia("Sem"));
@@ -286,7 +286,7 @@ fn uma_aula_que_nao_se_le_nao_se_esquece_nem_se_toca() {
     fs::create_dir_all(c.join("2026-09-03_bloqueada/aula.json")).unwrap(); // não se consegue ler (aqui, uma pasta)
     let antes = fs::read(c.join("2026-09-02_estragada/aula.json")).unwrap();
 
-    let cadeira = Biblioteca::abrir(p.0.clone()).cadeiras("").remove(0);
+    let cadeira = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap().remove(0);
 
     assert_eq!(cadeira.aulas.len(), 1);
     assert_eq!(cadeira.aulas_por_ler.len(), 2);
@@ -307,7 +307,7 @@ fn um_cadeira_json_ilegivel_diz_se_e_usa_o_por_defeito() {
     fs::create_dir_all(p.caminho("Física")).unwrap();
     escrever(&p.caminho("Química/cadeira.json"), r#"{"glossario":"autovalor"}"#);
 
-    let cadeiras = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let cadeiras = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     let c = |n: &str| cadeiras.iter().find(|c| c.nome == n).unwrap();
 
     assert!(matches!(c("Cálculo").meta_por_ler, Some(ErroDisco::Json(_))));
@@ -337,7 +337,7 @@ fn tres_cadeiras(p: &Pasta) {
 fn o_semestre_deduz_se_da_aula_mais_antiga() {
     let p = Pasta::nova();
     tres_cadeiras(&p);
-    let c = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let c = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     assert_eq!(semestre_de(&c, "A"), (1, 1));
     assert_eq!(semestre_de(&c, "B"), (1, 2));
     assert_eq!(semestre_de(&c, "C"), (2, 1));
@@ -348,11 +348,11 @@ fn a_organizacao_do_curso_muda_os_grupos() {
     let p = Pasta::nova();
     tres_cadeiras(&p);
     escrever(&p.caminho("_recap/definicoes.json"), r#"{"organizacao":"ano"}"#);
-    let c = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let c = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     assert_eq!((semestre_de(&c, "A"), semestre_de(&c, "B"), semestre_de(&c, "C")), ((1, 0), (1, 0), (2, 0)));
 
     escrever(&p.caminho("_recap/definicoes.json"), r#"{"organizacao":"nenhuma"}"#);
-    let c = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let c = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     assert_eq!(semestre_de(&c, "A"), (0, 0));
     assert_eq!(semestre_de(&c, "C"), (0, 0));
 }
@@ -365,7 +365,7 @@ fn os_periodos_do_ano_letivo_seguem_as_definicoes() {
     escrever_aula(&p.caminho("A/2024-03-05_x"), "x", dia(2024, 3, 5));
     escrever_aula(&p.caminho("B/2024-09-05_x"), "x", dia(2024, 9, 5));
     escrever_aula(&p.caminho("C/2025-01-15_x"), "x", dia(2025, 1, 15)); // ainda é o 2.º período de 2024
-    let c = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let c = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     assert_eq!(semestre_de(&c, "A"), (1, 1));
     assert_eq!(semestre_de(&c, "B"), (1, 2));
     assert_eq!(semestre_de(&c, "C"), (1, 2));
@@ -378,7 +378,7 @@ fn o_semestre_escolhido_a_mao_manda_e_so_ano_herda_o_periodo() {
     escrever(&p.caminho("A/cadeira.json"), r#"{"semestre":{"ano":3,"numero":2}}"#);
     escrever_aula(&p.caminho("B/2025-03-10_x"), "x", dia(2025, 3, 10));
     escrever(&p.caminho("B/cadeira.json"), r#"{"semestre":{"ano":2,"numero":0}}"#);
-    let c = Biblioteca::abrir(p.0.clone()).cadeiras("");
+    let c = Biblioteca::abrir(p.0.clone()).cadeiras("").unwrap();
     assert_eq!(semestre_de(&c, "A"), (3, 2));
     assert_eq!(semestre_de(&c, "B"), (2, 2), "só o ano: o período vem das datas");
 }
@@ -389,7 +389,7 @@ fn uma_cadeira_sem_aulas_fica_no_semestre_de_hoje() {
     fs::create_dir_all(p.caminho("Nova")).unwrap();
     let b = Biblioteca::abrir(p.0.clone());
     let hoje = dia(2027, 2, 10);
-    let c = b.cadeiras_em("", hoje);
+    let c = b.cadeiras_em("", hoje).unwrap();
     // Sozinha, é o 1.º ano; fevereiro cai no 2.º semestre.
     assert_eq!(semestre_de(&c, "Nova"), (1, 2));
 }
@@ -414,7 +414,7 @@ fn criar_aula_sem_video_e_uma_aula_direta() {
     assert_eq!(ler::<CadeiraMeta>(&p.caminho("Cálculo/cadeira.json")).unwrap().valor, CadeiraMeta::default());
     assert_eq!(nomes_na_pasta(&p.0), vec!["Cálculo"]);
     // E lê-se de volta.
-    let cadeiras = b.cadeiras("");
+    let cadeiras = b.cadeiras("").unwrap();
     assert_eq!(cadeiras[0].aulas[0].pasta, pasta);
 }
 
@@ -460,7 +460,7 @@ fn criar_aula_numa_cadeira_com_nome_em_nfd_reusa_a_pasta() {
     assert_eq!(pasta.parent().unwrap().file_name().unwrap().to_string_lossy(), nfd);
     // O cadeira.json que lá estava não foi tocado e a cadeira aparece em NFC.
     assert_eq!(ler::<CadeiraMeta>(&p.caminho(&nfd).join("cadeira.json")).unwrap().valor.glossario, "limite");
-    let cadeiras = b.cadeiras("");
+    let cadeiras = b.cadeiras("").unwrap();
     assert_eq!(cadeiras.len(), 1);
     assert_eq!(cadeiras[0].nome, nfc);
     assert_eq!(cadeiras[0].aulas[0].cadeira, nfc);
@@ -495,8 +495,8 @@ fn criar_aula_num_curso_novo_fica_la_dentro() {
     let b = Biblioteca::abrir(p.0.clone());
     let pasta = b.criar_aula("Fintech360", "Pagamentos", "A", dia(2026, 9, 1), None).unwrap();
     assert!(pasta.starts_with(fintech.join("Pagamentos")));
-    assert_eq!(b.cadeiras("Fintech360")[0].aulas.len(), 1);
-    assert!(b.cadeiras("").is_empty());
+    assert_eq!(b.cadeiras("Fintech360").unwrap()[0].aulas.len(), 1);
+    assert!(b.cadeiras("").unwrap().is_empty());
 }
 
 #[test]
@@ -535,10 +535,10 @@ fn marcar_revista_so_muda_esse_campo() {
     assert_eq!(v["revista"], true);
     assert_eq!(v["campoDoFuturo"]["x"][1], 2);
     assert_eq!(v["titulo"], "A");
-    assert!(b.cadeiras("")[0].aulas[0].meta.revista);
+    assert!(b.cadeiras("").unwrap()[0].aulas[0].meta.revista);
 
     b.marcar_revista(&pasta, false).unwrap();
-    assert!(!b.cadeiras("")[0].aulas[0].meta.revista);
+    assert!(!b.cadeiras("").unwrap()[0].aulas[0].meta.revista);
 }
 
 #[test]
@@ -564,13 +564,13 @@ fn o_numero_da_aula_conta_as_anteriores_na_cadeira() {
     escrever_aula_criada(&c.join("2026-09-08_B2"), "B2", dia(2026, 9, 8), dia(2026, 9, 9));
     let b = Biblioteca::abrir(p.0.clone());
 
-    assert_eq!(b.numero_da_aula(&c.join("2026-09-01_A")), 1);
-    assert_eq!(b.numero_da_aula(&c.join("2026-09-08_B")), 2);
-    assert_eq!(b.numero_da_aula(&c.join("2026-09-08_B2")), 3, "mesma data: pela criação");
-    assert_eq!(b.numero_da_aula(&c.join("2026-09-15_C")), 4);
-    assert_eq!(b.numero_da_aula(&p.caminho("Física/2026-08-01_Z")), 1);
+    assert_eq!(b.numero_da_aula(&c.join("2026-09-01_A")).unwrap(), 1);
+    assert_eq!(b.numero_da_aula(&c.join("2026-09-08_B")).unwrap(), 2);
+    assert_eq!(b.numero_da_aula(&c.join("2026-09-08_B2")).unwrap(), 3, "mesma data: pela criação");
+    assert_eq!(b.numero_da_aula(&c.join("2026-09-15_C")).unwrap(), 4);
+    assert_eq!(b.numero_da_aula(&p.caminho("Física/2026-08-01_Z")).unwrap(), 1);
     // Uma pasta que não é aula não tem número: conta como a primeira.
-    assert_eq!(b.numero_da_aula(&c.join("nao-e-aula")), 1);
+    assert_eq!(b.numero_da_aula(&c.join("nao-e-aula")).unwrap(), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -643,18 +643,18 @@ fn nfd_e_longo() {
     escrever(&aula.join("apontamentos.md"), "# Límites");
 
     let b = Biblioteca::abrir(raiz.clone());
-    let cadeiras = b.cadeiras("");
+    let cadeiras = b.cadeiras("").unwrap();
     assert_eq!(cadeiras.len(), 1);
     assert_eq!(cadeiras[0].nome, "Cálculo".nfc().collect::<String>());
     assert_eq!(cadeiras[0].aulas.len(), 1);
     assert!(cadeiras[0].aulas[0].tem_apontamentos);
 
     b.marcar_revista(&aula, true).unwrap();
-    assert!(b.cadeiras("")[0].aulas[0].meta.revista);
+    assert!(b.cadeiras("").unwrap()[0].aulas[0].meta.revista);
     let nova = b.criar_aula("", "Cálculo", "Derivadas", dia(2026, 9, 2), None).unwrap();
     assert!(nova.starts_with(&cadeira), "reusa a pasta em NFD: {nova:?}");
-    assert_eq!(b.cadeiras("")[0].aulas.len(), 2);
-    assert_eq!(b.numero_da_aula(&nova), 2);
+    assert_eq!(b.cadeiras("").unwrap()[0].aulas.len(), 2);
+    assert_eq!(b.numero_da_aula(&nova).unwrap(), 2);
 }
 
 #[test]
@@ -665,4 +665,101 @@ fn a_hora_local_decide_o_dia_da_pasta() {
     let tarde = Local.with_ymd_and_hms(2026, 9, 1, 23, 30, 0).unwrap();
     let pasta = Biblioteca::abrir(p.0.clone()).criar_aula("", "Cálculo", "A", tarde, None).unwrap();
     assert_eq!(pasta.file_name().unwrap(), "2026-09-01_A");
+}
+
+// ---------------------------------------------------------------------------
+// Pastas que não se listam
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn uma_pasta_das_aulas_que_nao_se_lista_nao_parece_uma_biblioteca_vazia() {
+    let p = Pasta::nova();
+    escrever_aula(&p.caminho("Cálculo/2026-09-01_A"), "A", dia(2026, 9, 1));
+    let Some(_g) = SemAcesso::tirar(&p.0) else { return };
+    let b = Biblioteca::abrir(p.0.clone());
+    assert!(matches!(b.cursos(), Err(ErroDisco::PorLer(_))));
+    assert!(matches!(b.cadeiras(""), Err(ErroDisco::PorLer(_))));
+    // E não se cria nada por "não haver nada".
+    assert!(matches!(b.criar_cadeira("", "Física"), Err(ErroDisco::PorLer(_))));
+    assert!(matches!(b.criar_aula("", "Cálculo", "B", dia(2026, 9, 2), None), Err(ErroDisco::PorLer(_))));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pasta_dos_cursos_que_nao_se_lista_e_um_erro() {
+    let p = Pasta::nova();
+    escrever_aula(&p.caminho("Cálculo/2026-09-01_A"), "A", dia(2026, 9, 1));
+    let cursos = curso_novo(&p.0, "Fintech360", None).parent().unwrap().to_path_buf();
+    let Some(_g) = SemAcesso::tirar(&cursos) else { return };
+    let b = Biblioteca::abrir(p.0.clone());
+    assert!(matches!(b.cursos(), Err(ErroDisco::PorLer(_))));
+    assert!(matches!(b.cadeiras("Fintech360"), Err(ErroDisco::PorLer(_))));
+    assert!(matches!(b.criar_cadeira("Fintech360", "X"), Err(ErroDisco::PorLer(_))));
+    assert!(matches!(b.preferencias("Fintech360").por_ler, Some(ErroDisco::PorLer(_))));
+}
+
+#[cfg(unix)]
+#[test]
+fn uma_cadeira_que_nao_se_lista_diz_porque_nao_tem_aulas() {
+    let p = Pasta::nova();
+    escrever_aula(&p.caminho("Cálculo/2026-09-01_A"), "A", dia(2026, 9, 1));
+    escrever_aula(&p.caminho("Física/2026-09-01_B"), "B", dia(2026, 9, 1));
+    let Some(_g) = SemAcesso::tirar(&p.caminho("Cálculo")) else { return };
+    let b = Biblioteca::abrir(p.0.clone());
+
+    let cadeiras = b.cadeiras("").unwrap();
+    let calculo = cadeiras.iter().find(|c| c.nome == "Cálculo").unwrap();
+    assert!(matches!(calculo.por_listar, Some(ErroDisco::PorLer(_))));
+    assert!(calculo.aulas.is_empty() && calculo.aulas_por_ler.is_empty());
+    let fisica = cadeiras.iter().find(|c| c.nome == "Física").unwrap();
+    assert_eq!((fisica.por_listar.clone(), fisica.aulas.len()), (None, 1));
+
+    // Nem se cria uma aula nem se numera uma sem saber o que lá está.
+    assert!(matches!(b.criar_aula("", "Cálculo", "C", dia(2026, 9, 3), None), Err(ErroDisco::PorLer(_))));
+    assert!(matches!(b.numero_da_aula(&p.caminho("Cálculo/2026-09-01_A")), Err(ErroDisco::PorLer(_))));
+}
+
+#[test]
+fn uma_pasta_que_nao_existe_continua_a_ser_so_vazia() {
+    let p = Pasta::nova();
+    let b = Biblioteca::abrir(p.caminho("nao-existe"));
+    assert_eq!(ids(&b.cursos().unwrap()), vec![""]);
+    assert!(b.cadeiras("").unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Corrida ao criar a pasta da aula
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_pasta_que_aparece_entre_escolher_o_nome_e_criar_nao_e_aproveitada() {
+    use std::cell::Cell;
+    let p = Pasta::nova();
+    let pai = p.caminho("Cálculo");
+    fs::create_dir_all(&pai).unwrap();
+    let alheia = pai.join("2026-09-01_Tema");
+    let vezes = Cell::new(0);
+    // Outro programa cria a pasta (com a sua aula) logo depois de se ter escolhido o nome.
+    let entre = |candidato: &Path| {
+        vezes.set(vezes.get() + 1);
+        if vezes.get() == 1 {
+            assert_eq!(candidato, alheia);
+            escrever(&alheia.join("aula.json"), "{\"da\":\"outra\"}");
+        }
+    };
+
+    let pasta = criar_pasta_livre_com("2026-09-01_Tema", &pai, &entre).unwrap();
+
+    assert_eq!(pasta, pai.join("2026-09-01_Tema (2)"));
+    assert!(pasta.is_dir());
+    assert_eq!(fs::read_to_string(alheia.join("aula.json")).unwrap(), "{\"da\":\"outra\"}");
+    assert_eq!(vezes.get(), 2);
+}
+
+#[test]
+fn criar_pasta_livre_nao_cria_a_cadeira_em_falta() {
+    let p = Pasta::nova();
+    assert!(criar_pasta_livre("x", &p.caminho("nao-existe")).is_err());
+    assert!(!p.caminho("nao-existe").exists());
 }

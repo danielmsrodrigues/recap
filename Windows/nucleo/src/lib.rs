@@ -10,7 +10,7 @@ pub use biblioteca::{Aula, AulaPorLer, Biblioteca, Cadeira, Curso, OrganizacaoCu
 pub use pesquisa::{procurar, Origem, Resultado};
 pub use disco::{
     gravar, gravar_bytes, gravar_bytes_com, juntar_pergunta, ler, ler_perguntas, nome_de_pasta,
-    nome_pasta_aula, pasta_livre, Documento, ErroDisco, PERGUNTAS_JSON,
+    nome_pasta_aula, pasta_livre, criar_pasta_livre, criar_pasta_livre_com, Documento, ErroDisco, PERGUNTAS_JSON,
 };
 pub use modelos::{
     formatar_duracao, formatar_timestamp, AulaMeta, CadeiraMeta, CitacaoPergunta, CursoMeta,

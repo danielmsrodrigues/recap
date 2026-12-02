@@ -3,7 +3,7 @@
 //! tecla demorava segundos com muitas aulas.
 
 use crate::biblioteca::Aula;
-use crate::disco::{assinatura, ler, ler_texto};
+use crate::disco::{assinatura, ler, ler_texto, ErroDisco};
 use crate::modelos::Transcricao;
 use crate::texto::{dobrar, dobrar_com_origem, nfc};
 use std::collections::HashMap;
@@ -50,8 +50,10 @@ struct Indexada {
 static INDICE: LazyLock<Mutex<HashMap<PathBuf, Indexada>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// As linhas de um ficheiro: as do índice, se ele não mudou desde a última leitura. Um ficheiro que não existe
-/// (ou não se lê) não tem linhas.
-fn linhas_de(caminho: &Path, ler_linhas: impl FnOnce() -> Vec<Linha>) -> Arc<Vec<Linha>> {
+/// não tem linhas. Um que existe mas não se leu agora (a chegar da nuvem, em uso) também não, mas isso não se guarda:
+/// quando passar a ler-se, a data e o tamanho são os mesmos e ficava esquecido. Só se guarda o que se leu (mesmo
+/// que não seja JSON de jeito: isso não muda sozinho).
+fn linhas_de(caminho: &Path, ler_linhas: impl FnOnce() -> Result<Vec<Linha>, ErroDisco>) -> Arc<Vec<Linha>> {
     let Some(atual) = assinatura(caminho) else {
         INDICE.lock().unwrap_or_else(|e| e.into_inner()).remove(caminho);
         return Arc::new(Vec::new());
@@ -61,7 +63,8 @@ fn linhas_de(caminho: &Path, ler_linhas: impl FnOnce() -> Vec<Linha>) -> Arc<Vec
         return linhas;
     }
     // Lê-se fora do bloqueio: duas procuras ao mesmo tempo podem ler o mesmo ficheiro, mas nenhuma espera pela outra.
-    let linhas = Arc::new(ler_linhas());
+    let Ok(lidas) = ler_linhas() else { return Arc::new(Vec::new()) };
+    let linhas = Arc::new(lidas);
     let mut indice = INDICE.lock().unwrap_or_else(|e| e.into_inner());
     if indice.len() > MAXIMO_EM_CACHE {
         indice.clear();
@@ -115,7 +118,11 @@ pub fn procurar(aulas: &[Aula], termo: &str) -> Vec<Resultado> {
             juntar(&mut resultados, Origem::Titulo, &aula.meta.titulo, None);
         }
         let md = aula.pasta.join("apontamentos.md");
-        let apontamentos = linhas_de(&md, || linhas_do_texto(&ler_texto(&md).unwrap_or_default()));
+        let apontamentos = linhas_de(&md, || match ler_texto(&md) {
+            Ok(t) => Ok(linhas_do_texto(&t)),
+            Err(ErroDisco::NaoExiste) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        });
         for l in apontamentos.iter().filter(|l| contem(&l.dobrado, &dobradas)) {
             if nesta(&resultados) >= MAXIMO_POR_AULA {
                 break;
@@ -124,8 +131,12 @@ pub fn procurar(aulas: &[Aula], termo: &str) -> Vec<Resultado> {
         }
         let json = aula.pasta.join("transcricao.json");
         let segmentos = linhas_de(&json, || {
-            let segmentos = ler::<Transcricao>(&json).map(|d| d.valor.segmentos).unwrap_or_default();
-            segmentos.into_iter().map(|s| Linha { dobrado: dobrar(&s.texto), texto: s.texto, inicio: Some(s.inicio) }).collect()
+            let segmentos = match ler::<Transcricao>(&json) {
+                Ok(d) => d.valor.segmentos,
+                Err(ErroDisco::NaoExiste | ErroDisco::Json(_)) => Vec::new(),
+                Err(e) => return Err(e),
+            };
+            Ok(segmentos.into_iter().map(|s| Linha { dobrado: dobrar(&s.texto), texto: s.texto, inicio: Some(s.inicio) }).collect())
         });
         for s in segmentos.iter().filter(|s| contem(&s.dobrado, &dobradas)) {
             if nesta(&resultados) >= MAXIMO_POR_AULA {

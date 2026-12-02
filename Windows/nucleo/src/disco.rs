@@ -210,8 +210,8 @@ pub fn nome_pasta_aula(titulo: &str, data: NaiveDate) -> String {
 
 /// Acrescenta " (2)", " (3)"… se a pasta já existir. Duas formas de escrever o mesmo acento (NFC e NFD) são
 /// o mesmo nome: um disco vindo do Mac pode ter uma e o utilizador escrever a outra.
-pub fn pasta_livre(nome: &str, pai: &Path) -> PathBuf {
-    let ocupados: HashSet<String> = listar(pai).iter().map(|e| e.nome.nfc().collect()).collect();
+pub fn pasta_livre(nome: &str, pai: &Path) -> Result<PathBuf, ErroDisco> {
+    let ocupados: HashSet<String> = listar(pai)?.iter().map(|e| e.nome.nfc().collect()).collect();
     let ocupado = |n: &str| ocupados.contains(&n.nfc().collect::<String>()) || existe(&pai.join(n));
     let mut candidato = nome.to_string();
     let mut n = 2;
@@ -219,7 +219,29 @@ pub fn pasta_livre(nome: &str, pai: &Path) -> PathBuf {
         candidato = format!("{nome} ({n})");
         n += 1;
     }
-    pai.join(candidato)
+    Ok(pai.join(candidato))
+}
+
+/// Cria a pasta de nome livre (ver `pasta_livre`) e devolve-a. Cria-a com `create_dir`, que falha se já existir:
+/// se outro programa (ou a nuvem) a criou entretanto, tenta o nome seguinte em vez de entrar na pasta dele.
+pub fn criar_pasta_livre(nome: &str, pai: &Path) -> Result<PathBuf, ErroDisco> {
+    criar_pasta_livre_com(nome, pai, &|_| {})
+}
+
+/// O mesmo, com um gancho que corre entre escolher o nome e criar a pasta (para testar a corrida).
+pub fn criar_pasta_livre_com(nome: &str, pai: &Path, entre: &dyn Fn(&Path)) -> Result<PathBuf, ErroDisco> {
+    // Cada volta que falha é porque alguém criou o nome entretanto, e o nome seguinte já está livre; o limite é só
+    // para nunca ficar preso se o sistema devolver "já existe" sem razão.
+    for _ in 0..1000 {
+        let pasta = pasta_livre(nome, pai)?;
+        entre(&pasta);
+        match fs::create_dir(caminho_fs(&pasta)) {
+            Ok(()) => return Ok(pasta),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(ErroDisco::Escrita(e.to_string())),
+        }
+    }
+    Err(ErroDisco::Escrita(format!("não se encontrou um nome livre para \"{nome}\"")))
 }
 
 // ---------------------------------------------------------------------------
@@ -234,24 +256,25 @@ pub struct Entrada {
     pub pasta: bool,
 }
 
-/// O que há numa pasta, por ordem do disco. Uma pasta que não existe ou não se lê não tem nada. As ligações
-/// seguem-se: uma ligação para uma pasta é uma pasta.
-pub fn listar(pasta: &Path) -> Vec<Entrada> {
-    let Ok(itens) = fs::read_dir(caminho_fs(pasta)) else { return Vec::new() };
-    itens
-        .filter_map(|i| i.ok())
-        .map(|i| {
-            let nome = i.file_name();
-            let caminho = pasta.join(&nome);
-            let tipo = i.file_type().ok();
-            let pasta = match tipo {
-                Some(t) if t.is_symlink() => e_pasta(&caminho),
-                Some(t) => t.is_dir(),
-                None => false,
-            };
-            Entrada { nome: nome.to_string_lossy().into_owned(), caminho, pasta }
-        })
-        .collect()
+/// O que há numa pasta, por ordem do disco. Uma pasta que não existe está vazia; uma que existe mas não se lista
+/// (sem permissão, em uso, a chegar da nuvem) é um erro: não se pode tomar por vazia. As ligações seguem-se:
+/// uma ligação para uma pasta é uma pasta.
+pub fn listar(pasta: &Path) -> Result<Vec<Entrada>, ErroDisco> {
+    let itens = match fs::read_dir(caminho_fs(pasta)) {
+        Ok(i) => i,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(ErroDisco::PorLer(e.to_string())),
+    };
+    let mut entradas = Vec::new();
+    for item in itens {
+        let item = item.map_err(|e| ErroDisco::PorLer(e.to_string()))?;
+        let nome = item.file_name();
+        let caminho = pasta.join(&nome);
+        let tipo = item.file_type().map_err(|e| ErroDisco::PorLer(format!("{}: {e}", caminho.display())))?;
+        let e_pasta = if tipo.is_symlink() { e_pasta(&caminho) } else { tipo.is_dir() };
+        entradas.push(Entrada { nome: nome.to_string_lossy().into_owned(), caminho, pasta: e_pasta });
+    }
+    Ok(entradas)
 }
 
 pub fn existe(caminho: &Path) -> bool {
@@ -284,18 +307,18 @@ pub fn assinatura(caminho: &Path) -> Option<(SystemTime, u64)> {
 
 /// A pasta de `pai` que tem este nome, escrito de qualquer das duas formas (NFC ou NFD) e, se a não houver, a
 /// que o sistema encontrar com o nome tal e qual (maiúsculas, num disco que as ignora). O nome em disco não se muda.
-pub fn filha_equivalente(pai: &Path, nome: &str) -> Option<PathBuf> {
+pub fn filha_equivalente(pai: &Path, nome: &str) -> Result<Option<PathBuf>, ErroDisco> {
     let procurado: String = nome.nfc().collect();
     let mut achada = None;
-    for e in listar(pai) {
+    for e in listar(pai)? {
         if e.nome == nome {
-            return Some(e.caminho);
+            return Ok(Some(e.caminho));
         }
         if achada.is_none() && e.nome.nfc().collect::<String>() == procurado {
             achada = Some(e.caminho);
         }
     }
-    achada.or_else(|| Some(pai.join(nome)).filter(|p| existe(p)))
+    Ok(achada.or_else(|| Some(pai.join(nome)).filter(|p| existe(p))))
 }
 
 // ---------------------------------------------------------------------------

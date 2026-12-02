@@ -6,7 +6,7 @@
 //! à vista (`aulas_por_ler`, `meta_por_ler`, `Preferencias::por_ler`) e quem escreve recusa.
 
 use crate::disco::{
-    criar_pastas, e_ficheiro, existe, filha_equivalente, gravar, ler, listar, nome_de_pasta, nome_pasta_aula, pasta_livre,
+    criar_pasta_livre, criar_pastas, e_ficheiro, existe, filha_equivalente, gravar, ler, listar, nome_de_pasta, nome_pasta_aula,
     remover_pasta_vazia, Documento, Entrada, ErroDisco,
 };
 use crate::modelos::{AulaMeta, CadeiraMeta, CursoMeta, DefinicoesPartilhadas, Extra, Semestre, VideoRef};
@@ -75,6 +75,8 @@ pub struct Cadeira {
     /// Da mais recente para a mais antiga (a data da aula, e no empate a da criação).
     pub aulas: Vec<Aula>,
     pub aulas_por_ler: Vec<AulaPorLer>,
+    /// A pasta da cadeira não se consegue listar: `aulas` e `aulas_por_ler` estão vazias por isso, não por não haver aulas.
+    pub por_listar: Option<ErroDisco>,
     /// O grupo da barra lateral: o escolhido à mão ou o deduzido das datas, conforme a organização do curso.
     pub semestre: Semestre,
     /// Há `programa.pdf` na pasta da cadeira.
@@ -195,8 +197,8 @@ fn e_escondida(nome: &str) -> bool {
 }
 
 /// As pastas de `pai` que não estão escondidas.
-fn subpastas(pai: &Path) -> Vec<Entrada> {
-    listar(pai).into_iter().filter(|e| e.pasta && !e_escondida(&e.nome)).collect()
+fn subpastas(pai: &Path) -> Result<Vec<Entrada>, ErroDisco> {
+    Ok(listar(pai)?.into_iter().filter(|e| e.pasta && !e_escondida(&e.nome)).collect())
 }
 
 /// O ficheiro lido (ou o vazio) e porque não se leu. Um ficheiro que não existe não é um erro.
@@ -209,13 +211,21 @@ fn ler_ou_vazio<T: serde::de::DeserializeOwned + Default>(caminho: &Path) -> (T,
 }
 
 /// As aulas de uma cadeira. Uma pasta sem `aula.json` não é uma aula; com ele mas sem se ler, fica em `por_ler`.
-fn ler_aulas(pasta_cadeira: &Path, nome_cadeira: &str) -> (Vec<Aula>, Vec<AulaPorLer>) {
+/// Se a própria pasta não se lista, é erro (e não "sem aulas").
+fn ler_aulas(pasta_cadeira: &Path, nome_cadeira: &str) -> Result<(Vec<Aula>, Vec<AulaPorLer>), ErroDisco> {
     let mut aulas = Vec::new();
     let mut por_ler = Vec::new();
-    for sub in subpastas(pasta_cadeira) {
+    for sub in subpastas(pasta_cadeira)? {
         match ler::<AulaMeta>(&sub.caminho.join(AULA_JSON)) {
             Ok(d) => {
-                let ficheiros: Vec<Entrada> = listar(&sub.caminho).into_iter().filter(|e| !e.pasta).collect();
+                // Uma aula que se lê mas cuja pasta não se lista não se sabe se tem PDFs: fica por ler.
+                let ficheiros: Vec<Entrada> = match listar(&sub.caminho) {
+                    Ok(l) => l.into_iter().filter(|e| !e.pasta).collect(),
+                    Err(erro) => {
+                        por_ler.push(AulaPorLer { pasta: sub.caminho, erro });
+                        continue;
+                    }
+                };
                 let tem = |nome: &str| ficheiros.iter().any(|f| f.nome == nome);
                 aulas.push(Aula {
                     pasta: sub.caminho.clone(),
@@ -234,7 +244,7 @@ fn ler_aulas(pasta_cadeira: &Path, nome_cadeira: &str) -> (Vec<Aula>, Vec<AulaPo
     // A mais recente primeiro; a pasta desempata para a ordem não depender do disco.
     aulas.sort_by(|a, b| (b.meta.data, b.meta.criada_em).cmp(&(a.meta.data, a.meta.criada_em)).then_with(|| a.pasta.cmp(&b.pasta)));
     por_ler.sort_by(|a, b| a.pasta.cmp(&b.pasta));
-    (aulas, por_ler)
+    Ok((aulas, por_ler))
 }
 
 // ---------------------------------------------------------------------------
@@ -258,15 +268,16 @@ impl Biblioteca {
     }
 
     /// A pasta de um curso que já existe: a raiz para "", ou a de `_recap/cursos` com esse nome (em NFC ou NFD).
-    /// Um `curso` que não é o nome de uma pasta (`..`, com separadores) não é nenhum.
-    fn pasta_do_curso(&self, curso: &str) -> Option<PathBuf> {
+    /// Um `curso` que não é o nome de uma pasta (`..`, com separadores) não é nenhum. `Err` se não se consegue
+    /// listar `_recap/cursos` (não se sabe se o curso existe).
+    fn pasta_do_curso(&self, curso: &str) -> Result<Option<PathBuf>, ErroDisco> {
         if curso.is_empty() {
-            return Some(self.raiz.clone());
+            return Ok(Some(self.raiz.clone()));
         }
         if curso == "." || curso == ".." || curso.contains(['/', '\\', ':', '\0']) {
-            return None;
+            return Ok(None);
         }
-        filha_equivalente(&self.pasta_dos_cursos(), curso).filter(|p| crate::disco::e_pasta(p))
+        Ok(filha_equivalente(&self.pasta_dos_cursos(), curso)?.filter(|p| crate::disco::e_pasta(p)))
     }
 
     /// Para escrever: a raiz cria-se se faltar; um curso novo tem de existir, senão voltava como curso fantasma
@@ -276,58 +287,61 @@ impl Biblioteca {
             criar_pastas(&self.raiz)?;
             return Ok(self.raiz.clone());
         }
-        self.pasta_do_curso(curso).ok_or_else(|| ErroDisco::Escrita(format!("o curso \"{curso}\" não existe")))
+        self.pasta_do_curso(curso)?.ok_or_else(|| ErroDisco::Escrita(format!("o curso \"{curso}\" não existe")))
     }
 
     // MARK: Cursos
 
     /// Os cursos: cada pasta de `_recap/cursos` (mesmo com o `curso.json` ainda por chegar), e o da raiz se tiver
     /// cadeiras, nome, ou se não houver mais nenhum (nunca fica vazio). Os que estão a decorrer vêm primeiro, por nome.
-    pub fn cursos(&self) -> Vec<Curso> {
-        let novos: Vec<Curso> = subpastas(&self.pasta_dos_cursos()).into_iter().map(|e| curso_de(nfc(&e.nome), e.caminho, false)).collect();
+    pub fn cursos(&self) -> Result<Vec<Curso>, ErroDisco> {
+        let novos: Vec<Curso> = subpastas(&self.pasta_dos_cursos())?.into_iter().map(|e| curso_de(nfc(&e.nome), e.caminho, false)).collect();
         let tem_nome = existe(&self.raiz.join(PASTA_SISTEMA).join(CURSO_JSON));
-        let tem_cadeiras = subpastas(&self.raiz).iter().any(|e| e.nome != PASTA_SISTEMA);
+        let tem_cadeiras = subpastas(&self.raiz)?.iter().any(|e| e.nome != PASTA_SISTEMA);
         let mut cursos = Vec::new();
         if tem_cadeiras || tem_nome || novos.is_empty() {
             cursos.push(curso_de(String::new(), self.raiz.clone(), true));
         }
         cursos.extend(novos);
         cursos.sort_by(|a, b| a.concluido.cmp(&b.concluido).then_with(|| comparar_natural(&a.nome, &b.nome)));
-        cursos
+        Ok(cursos)
     }
 
     // MARK: Cadeiras e aulas
 
     /// As cadeiras de um curso, por nome, com as aulas da mais recente para a mais antiga. Um curso que não existe
     /// não tem cadeiras.
-    pub fn cadeiras(&self, curso: &str) -> Vec<Cadeira> {
+    pub fn cadeiras(&self, curso: &str) -> Result<Vec<Cadeira>, ErroDisco> {
         self.cadeiras_em(curso, Local::now())
     }
 
     /// O mesmo, com o dia de "hoje" à escolha: uma cadeira ainda sem aulas fica no período desse dia.
-    pub fn cadeiras_em(&self, curso: &str, hoje: DateTime<Local>) -> Vec<Cadeira> {
-        let Some(pasta) = self.pasta_do_curso(curso) else { return Vec::new() };
+    pub fn cadeiras_em(&self, curso: &str, hoje: DateTime<Local>) -> Result<Vec<Cadeira>, ErroDisco> {
+        let Some(pasta) = self.pasta_do_curso(curso)? else { return Ok(Vec::new()) };
         let prefs = preferencias_de(&pasta);
         let (organizacao, inicios) = (prefs.organizacao(), prefs.inicios());
 
-        let lidas: Vec<_> = subpastas(&pasta)
+        let lidas: Vec<_> = subpastas(&pasta)?
             .into_iter()
             .filter(|e| e.nome != PASTA_SISTEMA)
             .map(|e| {
                 let nome = nfc(&e.nome);
-                let (aulas, aulas_por_ler) = ler_aulas(&e.caminho, &nome);
+                let (aulas, aulas_por_ler, por_listar) = match ler_aulas(&e.caminho, &nome) {
+                    Ok((a, p)) => (a, p, None),
+                    Err(erro) => (Vec::new(), Vec::new(), Some(erro)),
+                };
                 let (meta, meta_por_ler) = ler_ou_vazio::<CadeiraMeta>(&e.caminho.join(CADEIRA_JSON));
                 // O período vem da aula mais antiga; sem aulas, de hoje.
                 let data = aulas.last().map_or(hoje, |a| a.meta.data.with_timezone(&Local));
                 let letivo = semestre_letivo(data, &inicios);
-                (nome, e.caminho, meta, meta_por_ler, aulas, aulas_por_ler, letivo)
+                (nome, e.caminho, meta, meta_por_ler, aulas, aulas_por_ler, por_listar, letivo)
             })
             .collect();
         // O 1.º ano é o ano letivo da aula mais antiga.
-        let primeiro = lidas.iter().map(|l| l.6 .0).min().unwrap_or(0);
+        let primeiro = lidas.iter().map(|l| l.7 .0).min().unwrap_or(0);
         let mut cadeiras: Vec<Cadeira> = lidas
             .into_iter()
-            .map(|(nome, pasta, meta, meta_por_ler, aulas, aulas_por_ler, letivo)| {
+            .map(|(nome, pasta, meta, meta_por_ler, aulas, aulas_por_ler, por_listar, letivo)| {
                 let deduzido = Semestre { ano: letivo.0 - primeiro + 1, numero: letivo.1, extra: Extra::new() };
                 Cadeira {
                     semestre: Semestre::grupo(meta.semestre.as_ref(), deduzido, organizacao),
@@ -338,22 +352,23 @@ impl Biblioteca {
                     meta_por_ler,
                     aulas,
                     aulas_por_ler,
+                    por_listar,
                 }
             })
             .collect();
         cadeiras.sort_by(|a, b| comparar_natural(&a.nome, &b.nome));
-        cadeiras
+        Ok(cadeiras)
     }
 
     /// Número da aula dentro da cadeira, pela ordem das datas (a primeira é 1). Uma pasta que não é uma aula
-    /// que se leia conta como a primeira.
-    pub fn numero_da_aula(&self, aula: &Path) -> usize {
-        let (Some(pasta_cadeira), Some(nome)) = (aula.parent(), aula.file_name()) else { return 1 };
+    /// que se leia conta como a primeira. Erro se a cadeira não se lista: contar mal dava um número errado.
+    pub fn numero_da_aula(&self, aula: &Path) -> Result<usize, ErroDisco> {
+        let (Some(pasta_cadeira), Some(nome)) = (aula.parent(), aula.file_name()) else { return Ok(1) };
         let nome = nfc(&nome.to_string_lossy());
-        let (aulas, _) = ler_aulas(pasta_cadeira, "");
-        let Some(esta) = aulas.iter().find(|a| nfc(&a.pasta.file_name().unwrap_or_default().to_string_lossy()) == nome) else { return 1 };
+        let (aulas, _) = ler_aulas(pasta_cadeira, "")?;
+        let Some(esta) = aulas.iter().find(|a| nfc(&a.pasta.file_name().unwrap_or_default().to_string_lossy()) == nome) else { return Ok(1) };
         let chave = (esta.meta.data, esta.meta.criada_em);
-        1 + aulas.iter().filter(|a| !std::ptr::eq(*a, esta) && (a.meta.data, a.meta.criada_em) < chave).count()
+        Ok(1 + aulas.iter().filter(|a| !std::ptr::eq(*a, esta) && (a.meta.data, a.meta.criada_em) < chave).count())
     }
 
     // MARK: Preferências
@@ -361,8 +376,9 @@ impl Biblioteca {
     /// As preferências do curso. Ler nunca escreve: só quem as muda grava o ficheiro.
     pub fn preferencias(&self, curso: &str) -> Preferencias {
         match self.pasta_do_curso(curso) {
-            Some(pasta) => preferencias_de(&pasta),
-            None => Preferencias { definicoes: DefinicoesPartilhadas::por_defeito(), por_ler: None },
+            Ok(Some(pasta)) => preferencias_de(&pasta),
+            Ok(None) => Preferencias { definicoes: DefinicoesPartilhadas::por_defeito(), por_ler: None },
+            Err(e) => Preferencias { definicoes: DefinicoesPartilhadas::por_defeito(), por_ler: Some(e) },
         }
     }
 
@@ -380,8 +396,7 @@ impl Biblioteca {
     pub fn criar_aula(&self, curso: &str, cadeira: &str, titulo: &str, data: DateTime<Local>, video: Option<&Path>) -> Result<PathBuf, ErroDisco> {
         let pasta_curso = self.pasta_do_curso_para_escrever(curso)?;
         let pasta_cadeira = pasta_da_cadeira(&pasta_curso, cadeira)?;
-        let pasta = pasta_livre(&nfc(&nome_pasta_aula(titulo, data.date_naive())), &pasta_cadeira);
-        criar_pastas(&pasta)?;
+        let pasta = self.criar_pasta_da_aula(&nfc(&nome_pasta_aula(titulo, data.date_naive())), &pasta_cadeira)?;
         let video = video.map(|v| VideoRef { caminho: v.to_string_lossy().into_owned(), bookmark: None, extra: Extra::new() });
         let direta = video.is_none();
         let mut meta = AulaMeta::nova(titulo, data.with_timezone(&Utc), video);
@@ -393,6 +408,11 @@ impl Biblioteca {
             return Err(e);
         }
         Ok(pasta)
+    }
+
+    /// Cria a pasta da aula: uma que apareça entretanto com o mesmo nome não é nossa, passa-se ao nome seguinte.
+    fn criar_pasta_da_aula(&self, nome: &str, pasta_cadeira: &Path) -> Result<PathBuf, ErroDisco> {
+        criar_pasta_livre(nome, pasta_cadeira)
     }
 
     /// Marca (ou desmarca) a aula como revista. Só muda esse campo; se o `aula.json` não se lê, falha sem lhe tocar.
@@ -431,7 +451,7 @@ fn pasta_da_cadeira(pasta_curso: &Path, nome: &str) -> Result<PathBuf, ErroDisco
     if nome.to_lowercase() == PASTA_SISTEMA {
         return Err(ErroDisco::Escrita(format!("\"{PASTA_SISTEMA}\" é o nome da pasta do sistema")));
     }
-    if let Some(existente) = filha_equivalente(pasta_curso, &nome) {
+    if let Some(existente) = filha_equivalente(pasta_curso, &nome)? {
         return Ok(existente);
     }
     let pasta = pasta_curso.join(&nome);

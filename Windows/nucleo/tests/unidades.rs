@@ -248,3 +248,23 @@ fn limpar_markdown_como_o_mac() {
     assert_eq!(limpar_markdown("$\\alpha + \\foo$"), "α + foo");
     assert_eq!(limpar_markdown("a_b {c} d\\e"), "ab c de");
 }
+
+// ---------------------------------------------------------------------------
+// Listar pastas
+// ---------------------------------------------------------------------------
+
+#[test]
+fn listar_uma_pasta_que_nao_existe_e_vazio_e_um_ficheiro_e_erro() {
+    use nucleo::disco::listar;
+    let base = std::env::temp_dir().join(format!("recap-listar-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    assert!(listar(&base.join("nao-existe")).unwrap().is_empty());
+    std::fs::write(base.join("f"), "x").unwrap();
+    assert!(listar(&base.join("f")).is_err(), "um ficheiro não é uma pasta que se liste");
+    std::fs::write(base.join("g"), "x").unwrap();
+    std::fs::create_dir_all(base.join("d")).unwrap();
+    let mut v: Vec<(String, bool)> = listar(&base).unwrap().into_iter().map(|e| (e.nome, e.pasta)).collect();
+    v.sort();
+    assert_eq!(v, vec![("d".to_string(), true), ("f".to_string(), false), ("g".to_string(), false)]);
+    let _ = std::fs::remove_dir_all(&base);
+}
