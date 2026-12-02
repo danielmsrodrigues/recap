@@ -33,6 +33,10 @@ impl Exportacoes {
     pub fn pasta(&self, id: &str) -> Option<PathBuf> {
         self.imagens.pasta(id)
     }
+
+    pub fn a_fazer_um_pdf(&self) -> bool {
+        matches!(self.um_de_cada_vez.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
 }
 
 fn erro(mensagem: impl Into<String>) -> ErroUi {

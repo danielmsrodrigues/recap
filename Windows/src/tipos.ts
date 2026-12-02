@@ -17,6 +17,8 @@ export interface Arranque {
   cores: { claro: string; escuro: string } | null;
   pastaDasAulas: string;
   avisos: string[];
+  /** Este Recap sabe procurar versões novas. */
+  atualizacoes: boolean;
 }
 
 export interface Curso {

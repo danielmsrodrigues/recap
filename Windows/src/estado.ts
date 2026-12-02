@@ -3,11 +3,13 @@
 
 import type { Exportacao, FolhaCadeira, FolhaDefinicoes } from "./ajustes";
 import { erroUi, type Api } from "./api";
+import type { FolhaAtualizacao } from "./atualizacoes";
 import { destinoDe, estudoVazio, PainelEstudo, type EstadoEstudo } from "./estudo";
 import { Edicao, type EstadoEdicao } from "./notas/edicao";
 import { Notas, type Formato, type Ligacao, type Procura } from "./notas/ponte";
 import { resolver, seccoes } from "./notas/seccoes";
 import { chaveDoSemestre, proximaPorRever, semestres } from "./revisao";
+import type { Atualizacao } from "./tipos-ajustes";
 import type {
   Arranque, Aula, AulaAberta, Cadeira, Cadeiras, Caminho, Chave, Curso, ErroUi, EstadoFila, Job, MotivoFecho, PedidoImportar, Preparacao,
   Resultado, Semestre, VideoOferecido, Videos,
@@ -51,11 +53,18 @@ export interface FolhaConfirmar {
   aoNao?: () => void;
   /** O "sim" perde alguma coisa: o botão forte, e o Enter, são o "não". */
   perde?: boolean;
-  /** É a pergunta de fechar o Recap, por este motivo. */
-  fecho?: MotivoFecho;
+  /** É a pergunta de fechar o Recap (ou de o fechar para instalar outra versão), por estes motivos. */
+  fecho?: string;
 }
 
-export type Folha = FolhaImportar | FolhaConfirmar | FolhaDefinicoes | FolhaCadeira | { tipo: "preparar"; aVerificar: boolean; copia: { texto: string; ok: boolean } | null };
+/** Uma maneira de sair do Recap: o que dizem os botões, e o que se faz com a resposta. */
+export interface Saida {
+  sim: string;
+  perde: string;
+  responder: (sim: boolean) => void;
+}
+
+export type Folha = FolhaImportar | FolhaConfirmar | FolhaDefinicoes | FolhaCadeira | FolhaAtualizacao | { tipo: "preparar"; aVerificar: boolean; copia: { texto: string; ok: boolean } | null };
 
 export interface Estado {
   /** Já se leram os cursos e as cadeiras uma vez. */
@@ -104,6 +113,8 @@ export interface Estado {
   revista: { aula: Aula; proxima: Aula | null } | null;
   /** Os apontamentos que se estão a guardar noutro sítio, ou que se acabaram de guardar. */
   exportacao: Exportacao | null;
+  /** A versão nova que há para instalar. */
+  atualizacao: Atualizacao | null;
   /** O último erro de uma ação (marcar, gerar…). */
   falha: string | null;
 }
@@ -161,7 +172,7 @@ export function umDeCadaVez(f: () => Promise<void>): () => Promise<void> {
   return pedir;
 }
 
-/** O que se diz ao fechar, por motivo. */
+/** O que se diz ao fechar, por motivo. Os dois últimos só se dizem antes de instalar uma versão nova. */
 const AO_FECHAR = {
   aProcessar: { titulo: "Há uma aula a ser processada", paragrafo: "Se fechares o Recap agora, a aula que está a ser processada fica na fila e continua quando voltares a abrir. O que estiver a meio recomeça." },
   porGuardar: {
@@ -173,13 +184,15 @@ const AO_FECHAR = {
     titulo: "Há uma resposta por guardar",
     paragrafo: "O Claude já acabou uma resposta, mas o Recap não a conseguiu guardar no disco. Se fechares agora, perde-se. Abre o painel Estudo dessa aula e carrega em \"Guardar agora\".",
   },
+  emEspera: { titulo: "Há aulas à espera na fila", paragrafo: "As aulas que estão na fila não se perdem: continuam quando o Recap voltar a abrir." },
+  aExportar: { titulo: "Há um PDF a ser criado", paragrafo: "Está a ser criado um PDF. Se fechares agora, ele não fica guardado e tens de o exportar outra vez. Os apontamentos não mudam." },
 };
 
 export class Loja {
   e: Estado = {
     pronto: false, erro: null, arranque: null, cursos: [], curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" },
     selecao: null, ...OUTRA_AULA, desenhada: null, edicao: null, formato: SEM_FORMATO, avisosNotas: [], pesquisa: "", resultados: null,
-    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: null, estudo: estudoVazio(), escolha: null, revista: null, exportacao: null, falha: null,
+    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: null, estudo: estudoVazio(), escolha: null, revista: null, exportacao: null, atualizacao: null, falha: null,
   };
   private relogioRevista?: ReturnType<typeof setTimeout>;
   private relogioProcura?: ReturnType<typeof setTimeout>;
@@ -646,7 +659,7 @@ export class Loja {
     });
   }
 
-  private perguntarSePerde(edicao: Edicao, sim: string, aoSim: () => void, fecho?: { motivo: MotivoFecho; aoNao: () => void }): void {
+  private perguntarSePerde(edicao: Edicao, sim: string, aoSim: () => void, fecho?: { motivo: string; aoNao: () => void }): void {
     const { erro, aDescartar } = edicao.estado;
     const pergunta: FolhaConfirmar = {
       tipo: "confirmar",
@@ -824,8 +837,14 @@ export class Loja {
     this.mudarFolha("importar", { erro: null, ...m });
   }
 
-  private async perguntarSeFecha(motivo: MotivoFecho): Promise<void> {
-    const responder = (sim: boolean) => () => void this.tentar(() => this.api.fechar(sim));
+  private perguntarSeFecha(motivo: MotivoFecho): Promise<void> {
+    return this.antesDeSair(motivo.split("+"), { sim: "Fechar o Recap", perde: "Fechar e perder", responder: (sim) => void this.tentar(() => this.api.fechar(sim)) });
+  }
+
+  /** Grava o que se está a editar e, se ainda houver porquê, pergunta antes de o Recap se fechar. "aEditar" sozinho é só gravar. */
+  async antesDeSair(motivos: string[], s: Saida): Promise<void> {
+    const motivo = motivos.join("+");
+    const responder = (sim: boolean) => () => s.responder(sim);
     const { edicao } = this;
     if (edicao) {
       // O Recap fica a saber que a página está a tratar do assunto.
@@ -836,28 +855,28 @@ export class Loja {
       // Se é só isto que falta, a edição acaba: não se escreve mais nada enquanto a janela fecha.
       const guardado = motivo === "aEditar" ? await this.tentarTerminar(edicao) : await edicao.gravarComPrazo();
       this.aFechar = false;
-      if (!guardado) return this.perguntarSePerde(edicao, "Fechar e perder", responder(true), { motivo, aoNao: responder(false) });
+      if (!guardado) return this.perguntarSePerde(edicao, s.perde, responder(true), { motivo, aoNao: responder(false) });
       if (motivo === "aEditar") this.acabouEdicao(edicao);
       // Um conflito que só agora se viu: fechada a janela, ninguém o dizia.
       const conflitos = this.e.avisosNotas.slice(jaAvisados).map((a) => a.texto);
       if (motivo === "aEditar" && conflitos.length) {
         return this.abrirFecho({
-          tipo: "confirmar", fecho: motivo, titulo: "Ficaram duas versões dos apontamentos", paragrafos: conflitos, sim: "Fechar o Recap", nao: "Ficar aqui",
+          tipo: "confirmar", fecho: motivo, titulo: "Ficaram duas versões dos apontamentos", paragrafos: conflitos, sim: s.sim, nao: "Ficar aqui",
           aoSim: responder(true), aoNao: responder(false),
         });
       }
     }
     if (motivo === "aEditar") return responder(true)();
-    const motivos = motivo.split("+") as (keyof typeof AO_FECHAR)[];
-    const [primeiro] = motivos;
-    const perde = motivo !== "aProcessar";
+    const ditos = motivos.map((m) => AO_FECHAR[m as keyof typeof AO_FECHAR]);
+    const perde = motivos.some((m) => m !== "aProcessar" && m !== "emEspera");
     const doEstudo = motivos.some((m) => m === "aEstudar" || m === "respostaPorGuardar");
+    const soDosDois = doEstudo && !motivos.includes("aExportar");
     this.abrirFecho({
       tipo: "confirmar",
       fecho: motivo,
-      titulo: motivos.length > 1 ? "Há trabalho a meio na fila e no painel Estudo" : AO_FECHAR[primeiro].titulo,
-      paragrafos: motivos.map((m) => AO_FECHAR[m].paragrafo),
-      sim: doEstudo ? "Fechar e perder" : "Fechar o Recap",
+      titulo: ditos.length === 1 ? ditos[0].titulo : soDosDois ? "Há trabalho a meio na fila e no painel Estudo" : "Há trabalho a meio",
+      paragrafos: ditos.map((d) => d.paragrafo),
+      sim: doEstudo ? s.perde : s.sim,
       nao: "Ficar aqui",
       perde,
       aoSim: responder(true),
@@ -870,7 +889,7 @@ export class Loja {
     this.fechoPorConfirmar = true;
     const aberta = this.e.folhas.find((f) => f.tipo === "confirmar" && f.fecho);
     // Já lá está: desenhar outra vez chega.
-    if (aberta?.tipo === "confirmar" && aberta.fecho === pergunta.fecho && aberta.titulo === pergunta.titulo) return this.mudou();
+    if (aberta?.tipo === "confirmar" && aberta.fecho === pergunta.fecho && aberta.titulo === pergunta.titulo && aberta.sim === pergunta.sim) return this.mudou();
     if (aberta) this.mudar({ folhas: this.e.folhas.map((f) => (f === aberta ? pergunta : f)) });
     else this.abrirFolha(pergunta);
   }

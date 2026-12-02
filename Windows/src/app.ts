@@ -2,6 +2,7 @@
 
 import { abrirDefinicoes } from "./ajustes";
 import type { Api } from "./api";
+import { procurarAoAbrir } from "./atualizacoes";
 import { botao, botaoIcone, vazio } from "./componentes/comuns";
 import { dialogo } from "./componentes/dialogo";
 import { icone, soLeitor } from "./componentes/icones";
@@ -9,6 +10,7 @@ import { h, pintar, type Filho, type No } from "./dom";
 import { Loja, type Folha } from "./estado";
 import type { Arranque } from "./tipos";
 import { avisosDasNotas, paginaDasNotas } from "./vistas/apontamentos";
+import { folhaAtualizacao } from "./vistas/atualizacao";
 import { vistaDaAula, vistaSoDoTrabalho } from "./vistas/aula";
 import { colunaDasAulas } from "./vistas/aulas";
 import { folhaCadeira } from "./vistas/cadeira";
@@ -76,6 +78,7 @@ export async function montar(raiz: HTMLElement, api: Api, opcoes: { agora?: () =
   document.addEventListener("visibilitychange", gravar);
   desenhar();
   await loja.arrancar();
+  void procurarAoAbrir(loja);
   return {
     loja,
     desmontar() {
@@ -193,6 +196,7 @@ function folha(loja: Loja, f: Folha, i: number, parada: boolean): No {
   if (f.tipo === "importar") return folhaImportar(loja, f, parada);
   if (f.tipo === "preparar") return folhaPreparar(loja, f.aVerificar, parada);
   if (f.tipo === "definicoes") return folhaDefinicoes(loja, f, parada);
+  if (f.tipo === "atualizacao") return folhaAtualizacao(loja, f, parada);
   if (f.tipo === "cadeira") return folhaCadeira(loja, f, parada);
   const responder = (depois?: () => void) => () => {
     loja.fecharFolha("confirmar");

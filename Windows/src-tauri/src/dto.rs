@@ -40,6 +40,8 @@ pub struct ArranqueDto {
     pub cores: Option<Cores>,
     pub pasta_das_aulas: String,
     pub avisos: Vec<String>,
+    /// Esta app sabe procurar versões novas (ver `atualizacoes.rs`).
+    pub atualizacoes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

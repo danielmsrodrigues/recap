@@ -11,6 +11,8 @@ import type { Aula, Cadeira, Job, Preparacao } from "./tipos";
 export interface AjustesSimulados {
   /** A chave como ficou no Gestor de Credenciais. */
   chaveGuardada(): string | null;
+  /** O que o Recap responde ao mandar instalar uma versão nova sem `sim`. */
+  motivosParaNaoInstalar(motivos: string[]): void;
   /** A próxima janela de guardar fecha-se sem se escolher nada. */
   desistirDeGuardar(): void;
 }
@@ -38,6 +40,8 @@ export function ajustesSimulados(p: Pecas) {
   let destinos = 0;
   let falhasDoPdf = p.caso === "exportar-falhou" ? 1 : 0;
   let proposta: string | null = null;
+  let motivos = p.caso === "atualizacao-a-processar" ? ["aProcessar"] : [];
+  let falhasDaAtualizacao = p.caso === "atualizacao-falha" ? 1 : 0;
   const daRaiz = p.cadeiras();
   const glossarios = new Map<string, string>([["Cálculo", "derivada = derivada\n"]]);
   const idiomas = new Map<string, string>();
@@ -134,6 +138,17 @@ export function ajustesSimulados(p: Pecas) {
         : p.pedido("exportarPdf", id, () => {
             if (falhasDoPdf-- > 0) throw { codigo: "exportar", mensagem: "Não foi possível criar o PDF: os apontamentos demoraram demasiado a preparar-se. Tenta outra vez." };
           }),
+    procurarAtualizacao: (manual) =>
+      p.pedido("procurarAtualizacao", manual, () => {
+        if (p.caso === "atualizacao-sem-rede" && manual) throw { codigo: "atualizacao", mensagem: "Não foi possível procurar atualizações. Vê a ligação à internet e tenta outra vez." };
+        return ["atualizacao-em-dia", "atualizacao-sem-rede"].includes(p.caso) ? null : { versao: "0.2.0", notas: "As perguntas ao Claude ficam guardadas na aula.\nO PDF sai com os esquemas inteiros." };
+      }),
+    descarregarAtualizacao: () =>
+      p.pedido("descarregarAtualizacao", undefined, () => {
+        if (falhasDaAtualizacao-- > 0) throw { codigo: "atualizacao", mensagem: "O ficheiro que chegou não é o que foi publicado, por isso não se instalou nada. Tenta outra vez mais tarde." };
+      }),
+    // A app a sério acabava aqui.
+    instalarAtualizacao: (sim) => p.pedido("instalarAtualizacao", sim, () => (sim ? [] : motivos)),
     abrirExportado: (destino, naPasta) => p.pedido("abrirExportado", { destino, naPasta }, () => undefined),
   };
 
@@ -149,7 +164,7 @@ export function ajustesSimulados(p: Pecas) {
       p.mudouModelo();
     },
     cancelar: () => void (small.progresso = null),
-    controlo: { chaveGuardada: () => chave, desistirDeGuardar: () => void (desistir = true) } satisfies AjustesSimulados,
+    controlo: { motivosParaNaoInstalar: (m) => void (motivos = m), chaveGuardada: () => chave, desistirDeGuardar: () => void (desistir = true) } satisfies AjustesSimulados,
     async demonstrar(loja: Loja, aula: Aula): Promise<void> {
       if (p.caso === "definicoes" || p.caso === "pasta-recusada" || p.caso === "preferencias-por-ler") abrirDefinicoes(loja);
       if (p.caso === "definicoes-chave") abrirDefinicoes(loja, "claude");

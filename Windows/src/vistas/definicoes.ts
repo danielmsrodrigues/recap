@@ -13,6 +13,7 @@ import { megas } from "../datas";
 import { h, type Filho, type No } from "../dom";
 import type { Loja } from "../estado";
 import type { Definicoes, Modelo, Preferencias } from "../tipos-ajustes";
+import { linhaDaVersao } from "./atualizacao";
 import { IDIOMAS } from "./importar";
 
 const SEPARADORES: { id: Separador; nome: string }[] = [{ id: "geral", nome: "Geral" }, { id: "claude", nome: "Claude" }, { id: "transcricao", nome: "Transcrição" }];
@@ -108,6 +109,7 @@ function geral(loja: Loja, f: FolhaDefinicoes, d: Definicoes): Filho {
     p && (p.porLer ? porLer(titulo, p.porLer) : curso(loja, f, p, titulo)),
     pasta(loja, f, d),
     p && !p.porLer && barraLateral(loja, p),
+    loja.e.arranque?.atualizacoes && seccao("Versão", "O Recap vê uma vez por dia, ao abrir, se há uma versão nova. Só a instala quando carregas no botão.", linhaDaVersao(loja, f), erroEm(f, "versao")),
   ];
 }
 

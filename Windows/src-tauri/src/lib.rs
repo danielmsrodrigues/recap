@@ -1,5 +1,6 @@
 pub mod aplicacao;
 mod apontamentos;
+pub mod atualizacoes;
 mod comandos;
 mod comandos_ajustes;
 pub mod definicoes;
@@ -15,6 +16,7 @@ pub mod sistema;
 pub mod vigia;
 
 use aplicacao::{Aplicacao, Aviso, Fecho, Pecas, EXTENSOES};
+use atualizacoes::Atualizacoes;
 use definicoes::DefinicoesGuardadas;
 use descargas::Descargas;
 use servicos::{Credenciais, ServicosDaApp};
@@ -134,7 +136,9 @@ pub fn run() {
         // Tem de ser o primeiro: duas apps abertas eram duas filas a escrever no mesmo `fila.json` e a fazer o mesmo.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| mostrar_janela(app)))
         .plugin(so_a_app())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            app.manage(Atualizacoes::novas(cfg!(windows) && atualizacoes::tem_chave(app.config())));
             let aplicacao = criar_aplicacao(app.handle())?;
             app.manage(aplicacao.clone());
             async_runtime::spawn_blocking(move || aplicacao.arrancar());
@@ -212,6 +216,9 @@ pub fn run() {
             comandos_ajustes::exportar_markdown,
             comandos_ajustes::exportar_pdf,
             comandos_ajustes::abrir_exportado,
+            comandos_ajustes::procurar_atualizacao,
+            comandos_ajustes::descarregar_atualizacao,
+            comandos_ajustes::instalar_atualizacao,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao arrancar o Recap")

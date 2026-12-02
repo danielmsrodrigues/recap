@@ -28,6 +28,10 @@ pub struct Definicoes {
     pub pasta_aulas: String,
     /// As pastas das aulas em que já se viram cadeiras. Se uma delas faltar, não é uma primeira vez: é um disco que saiu.
     pub pastas_com_aulas: Vec<String>,
+    /// O último dia em que se procurou uma versão nova ("2026-12-02").
+    pub procurou_atualizacoes: String,
+    /// A versão em que se mandou instalar outra, até se voltar a abrir.
+    pub a_atualizar_de: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -42,6 +46,8 @@ impl Default for Definicoes {
             modelo_whisper: String::new(),
             pasta_aulas: String::new(),
             pastas_com_aulas: Vec::new(),
+            procurou_atualizacoes: String::new(),
+            a_atualizar_de: String::new(),
             extra: Map::new(),
         }
     }

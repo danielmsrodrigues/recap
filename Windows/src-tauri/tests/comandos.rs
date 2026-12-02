@@ -5,6 +5,8 @@
 mod comum;
 #[path = "comandos/ajustes.rs"]
 mod ajustes;
+#[path = "comandos/atualizacoes.rs"]
+mod atualizacoes;
 #[path = "comandos/exportar.rs"]
 mod exportar;
 #[path = "comandos/apontamentos.rs"]

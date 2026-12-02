@@ -1,6 +1,6 @@
 // Os comandos das definições, da cadeira e de exportar (`src-tauri/src/comandos_ajustes.rs`). Juntam-se aos outros em `api.ts`.
 
-import type { CadeiraEditavel, Definicoes, Destino, PastaProposta, PedidoCadeira, PedidoDefinicoes, PedidoPreferencias, Preferencias } from "./tipos-ajustes";
+import type { Atualizacao, CadeiraEditavel, Definicoes, Destino, PastaProposta, PedidoCadeira, PedidoDefinicoes, PedidoPreferencias, Preferencias } from "./tipos-ajustes";
 import type { Caminho } from "./tipos";
 
 export interface ApiAjustes {
@@ -27,6 +27,11 @@ export interface ApiAjustes {
   /** Pode levar um minuto. */
   exportarPdf(destino: string): Promise<void>;
   abrirExportado(destino: string, naPasta: boolean): Promise<void>;
+  /** Sem `manual` só se procura uma vez por dia, e um erro não se vê: `null`, como se não houvesse nada. */
+  procurarAtualizacao(manual: boolean): Promise<Atualizacao | null>;
+  descarregarAtualizacao(): Promise<void>;
+  /** Devolve porque é que convém perguntar primeiro, sem fazer nada (ver `Loja.antesDeSair`). Com `sim`, ou sem motivos, instala e o Recap fecha-se. */
+  instalarAtualizacao(sim: boolean): Promise<string[]>;
 }
 
 export function ajustesTauri(invoke: <T>(comando: string, argumentos?: Record<string, unknown>) => Promise<T>): ApiAjustes {
@@ -48,5 +53,8 @@ export function ajustesTauri(invoke: <T>(comando: string, argumentos?: Record<st
     exportarMarkdown: (destino) => invoke("exportar_markdown", { destino }),
     exportarPdf: (destino) => invoke("exportar_pdf", { destino }),
     abrirExportado: (destino, naPasta) => invoke("abrir_exportado", { destino, naPasta }),
+    procurarAtualizacao: (manual) => invoke("procurar_atualizacao", { manual }),
+    descarregarAtualizacao: () => invoke("descarregar_atualizacao"),
+    instalarAtualizacao: (sim) => invoke("instalar_atualizacao", { sim }),
   };
 }

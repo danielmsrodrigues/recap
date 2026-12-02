@@ -128,3 +128,12 @@ pub struct DestinoDto {
     pub id: String,
     pub nome: String,
 }
+
+/// Uma versão nova do Recap.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtualizacaoDto {
+    pub versao: String,
+    /// O que mudou, em texto simples.
+    pub notas: String,
+}

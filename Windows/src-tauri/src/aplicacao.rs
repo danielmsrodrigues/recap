@@ -8,7 +8,10 @@
 //!   pode esperar por esse trinco.
 
 mod ajustes;
+mod atualizacoes;
 mod exportar;
+
+pub use atualizacoes::motivo_para_nao_instalar;
 
 use crate::apontamentos;
 use crate::definicoes::DefinicoesGuardadas;
@@ -183,7 +186,7 @@ impl Aplicacao {
         let _ = self.biblioteca();
     }
 
-    /// O primeiro pedido da página.
+    /// O primeiro pedido da página. Se há atualizações sabe-o o Tauri: quem responde à página preenche-o (ver `comandos::arranque`).
     pub fn arranque(&self) -> ArranqueDto {
         self.pagina_pronta.store(true, SeqCst);
         self.a_editar(false);
@@ -192,7 +195,8 @@ impl Aplicacao {
             versao: nucleo::VERSAO.to_string(),
             cores: self.sistema.cores(),
             pasta_das_aulas: texto(&self.definicoes.raiz()),
-            avisos: self.definicoes.aviso().into_iter().collect(),
+            avisos: self.definicoes.aviso().into_iter().chain(self.aviso_da_atualizacao()).collect(),
+            atualizacoes: false,
         }
     }
 

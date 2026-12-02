@@ -57,6 +57,11 @@ export const CASOS = [
   { id: "pasta-recusada", nome: "As definições com uma aula a processar: não se muda de pasta" },
   { id: "preferencias-por-ler", nome: "As definições, com as do curso por ler" },
   { id: "editar-cadeira", nome: "Editar uma cadeira: cor, língua e glossário" },
+  { id: "atualizacao", nome: "Uma versão nova: o botão na barra, e nas definições" },
+  { id: "atualizacao-a-processar", nome: "Uma versão nova com uma aula a processar: pergunta antes de instalar" },
+  { id: "atualizacao-falha", nome: "Uma versão nova que falha a descarregar: à segunda já resulta" },
+  { id: "atualizacao-em-dia", nome: "Sem versão nova: procurar nas definições" },
+  { id: "atualizacao-sem-rede", nome: "Procurar uma versão nova sem rede, nas definições" },
   { id: "a-exportar", nome: "Um PDF a ser criado" },
   { id: "exportar-falhou", nome: "Um PDF que falhou: \"Tentar de novo\" já resulta" },
 ] as const;
@@ -334,6 +339,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       break;
     case "a-transcrever":
     case "pasta-recusada":
+    case "atualizacao-a-processar":
     case "fecho": {
       const a = encontrar("Aula 5");
       jobs = [
@@ -670,7 +676,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         if (--aOuvir === 0) arrastos.forEach((a) => document.removeEventListener(a, aArrastar));
       });
     },
-    arranque: () => pedido("arranque", undefined, () => ({ versao: "0.1.0", cores: opcoes.cores ?? null, pastaDasAulas: RAIZ, avisos: avisosDoRecap })),
+    arranque: () => pedido("arranque", undefined, () => ({ versao: "0.1.0", cores: opcoes.cores ?? null, pastaDasAulas: RAIZ, avisos: avisosDoRecap, atualizacoes: caso.startsWith("atualizacao") })),
     cursos: () =>
       pedido("cursos", undefined, () => {
         if (estragada) throw { codigo: "disco", mensagem: "Não foi possível ler a pasta das aulas: não se consegue ler o ficheiro: o acesso foi negado." };

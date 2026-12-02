@@ -1,5 +1,7 @@
 name: Windows
 
+# Compila e testa. Não publica nem assina: isso faz-se no Mac, com scripts/publicar.mjs e o instalador de uma corrida verde.
+
 on:
   workflow_dispatch:
     inputs:
@@ -212,9 +214,9 @@ jobs:
         run: cargo test -p recap --test pdf_windows -- --nocapture
 
       # Os comandos da janela, a vigia da pasta (ReadDirectoryChangesW a sério) e a ponte do Tauri, com uma janela fingida.
-      - name: Testes da janela (comandos, vigia da pasta, ponte do Tauri)
+      - name: Testes da janela (comandos, vigia da pasta, ponte do Tauri, atualizações)
         if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
-        run: cargo test -p recap --no-fail-fast --test comandos --test vigia --test ipc -- --nocapture
+        run: cargo test -p recap --no-fail-fast --test comandos --test vigia --test ipc --test atualizacoes -- --nocapture
 
       # O PDF dos apontamentos, com o WebView2 a sério: a página é a que o "npm test" lá em cima gerou.
       - name: Teste do PDF dos apontamentos (WebView2)
@@ -255,3 +257,26 @@ jobs:
           name: recap-windows-instalador
           path: Windows/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+      # O mesmo modelo e o mesmo som do teste do motor, que os deixou em cache e conferidos.
+      - name: Modelo de teste (em cache)
+        if: ${{ !cancelled() && steps.instalador.outcome == 'success' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: Windows/.modelos
+          key: modelo-teste-${{ env.MODELO_TESTE_SHA256 }}
+          fail-on-cache-miss: true
+      - name: Instalar, abrir, transcrever, instalar por cima e desinstalar
+        if: ${{ !cancelled() && steps.instalador.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          $instalador = @(Get-ChildItem target/release/bundle/nsis/*.exe)
+          if ($instalador.Count -ne 1) { throw "Devia haver um instalador, e há $($instalador.Count)." }
+          ./scripts/testar-instalado.ps1 -Instalador $instalador[0].FullName -Modelo ".modelos/$env:MODELO_TESTE" -Audio .modelos/jfk.wav -Imagem janela.png
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.instalador.outcome == 'success' }}
+        with:
+          name: janela-do-recap
+          path: Windows/janela.png
+          if-no-files-found: warn
+

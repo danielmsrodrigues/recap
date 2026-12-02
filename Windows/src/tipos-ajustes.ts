@@ -103,3 +103,10 @@ export interface Destino {
   id: string;
   nome: string;
 }
+
+/** Uma versão nova do Recap. */
+export interface Atualizacao {
+  versao: string;
+  /** O que mudou, em texto simples. */
+  notas: string;
+}

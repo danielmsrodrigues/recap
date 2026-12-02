@@ -1,9 +1,10 @@
 //! Os comandos das definições, da cadeira e de exportar (as regras são as de `comandos.rs`).
 
+use crate::atualizacoes::Atualizacoes;
 use crate::comandos::{a_parte, App, R};
 use crate::dto_ajustes::*;
 use crate::exportar::imprimir;
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[tauri::command]
 pub async fn definicoes(app: App<'_>) -> R<DefinicoesDto> {
@@ -103,4 +104,53 @@ pub async fn exportar_pdf(app: App<'_>, tauri: AppHandle, destino: String) -> R<
 #[tauri::command]
 pub async fn abrir_exportado(app: App<'_>, destino: String, na_pasta: bool) -> R<()> {
     a_parte(app, move |a| a.abrir_exportado(&destino, na_pasta)).await
+}
+
+/// `manual`: a pessoa carregou em "Procurar atualizações", e um erro diz-se. Ao abrir é uma vez por dia, e um erro não se vê.
+#[tauri::command]
+pub async fn procurar_atualizacao(app: App<'_>, tauri: AppHandle, manual: bool) -> R<Option<AtualizacaoDto>> {
+    let a = app.inner().clone();
+    if !manual && !a.falta_procurar_hoje() {
+        return Ok(None);
+    }
+    let (aplicacao, janela) = (a.clone(), tauri.clone());
+    let antes_de_sair = move || {
+        // Parar o motor e o Claude pode levar uns segundos: a janela não fica à vista parada.
+        janela.get_webview_window("main").iter().for_each(|j| drop(j.hide()));
+        aplicacao.terminar();
+        janela.cleanup_before_exit();
+    };
+    match tauri.state::<Atualizacoes>().procurar(&tauri, antes_de_sair).await {
+        Ok(achada) => {
+            a.procurou_atualizacoes();
+            Ok(achada)
+        }
+        Err(_) if !manual => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+pub async fn descarregar_atualizacao(tauri: AppHandle) -> R<()> {
+    tauri.state::<Atualizacoes>().descarregar().await
+}
+
+/// Devolve porque é que convém perguntar primeiro, sem fazer nada; com `sim`, ou sem motivos, instala, e o Recap fecha-se.
+#[tauri::command]
+pub async fn instalar_atualizacao(app: App<'_>, tauri: AppHandle, sim: bool) -> R<Vec<String>> {
+    a_parte(app, move |a| {
+        let motivos = if sim { Vec::new() } else { a.motivos_para_nao_instalar() };
+        if !motivos.is_empty() {
+            return Ok(motivos.into_iter().map(String::from).collect());
+        }
+        a.vai_instalar();
+        let falhou = tauri.state::<Atualizacoes>().instalar();
+        if a.terminou() {
+            // O instalador não arrancou, mas a fila já se largou: abre-se outra vez, e aí diz-se.
+            tauri.restart();
+        }
+        a.nao_instalou();
+        falhou.map(|()| Vec::new())
+    })
+    .await
 }

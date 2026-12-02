@@ -931,6 +931,42 @@ describe("fechar o Recap a editar", () => {
   });
 });
 
+describe("instalar uma versão nova a editar", () => {
+  const pedidos = () => api.chamadas.filter((c) => c.nome === "instalarAtualizacao").map((c) => c.pedido);
+  const instalar = async () => {
+    await carregar("Versão nova: 0.2.0");
+    await carregar("Instalar e reabrir");
+  };
+
+  it("grava_o_que_se_escreveu_e_so_depois_instala", async () => {
+    await abrir("atualizacao");
+    api.motivosParaNaoInstalar(["aEditar"]);
+    await carregar("Editar");
+    await escrever("à última hora");
+    const soltar = api.adiar("guardarApontamentos");
+    await instalar();
+    expect(pedidos()).toEqual([false]);
+    soltar();
+    await calma();
+    expect(api.notasDe("Derivadas")).toContain("à última hora");
+    expect([pedidos(), api.chamadas.some((c) => c.nome === "fechar")]).toEqual([[false, true], false]);
+  });
+
+  it("se_nao_consegue_gravar_pergunta_e_ficar_nao_perde_nada", async () => {
+    await abrir("atualizacao");
+    api.motivosParaNaoInstalar(["aEditar"]);
+    await carregar("Editar");
+    api.falharSempre("guardarApontamentos", DISCO_CHEIO);
+    await escrever("x");
+    await instalar();
+    const pergunta = todos('[role="dialog"]').at(-1)!;
+    expect(texto(pergunta)).toContain("O que escreveste não ficou guardado");
+    expect(botao("Instalar e perder", pergunta)).toBeTruthy();
+    await carregar("Ficar aqui", pergunta);
+    expect([pedidos(), aEditar()]).toEqual([[false], true]);
+  });
+});
+
 describe("as perguntas que perdem coisas", () => {
   const botoes = () => ({ forte: texto(q(".folha .principal")), foco: texto(document.activeElement), todos: todos(".folha footer button").map(texto) });
 

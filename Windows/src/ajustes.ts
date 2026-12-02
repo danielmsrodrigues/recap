@@ -10,7 +10,7 @@ import type { Aula, Cadeira } from "./tipos";
 
 export type Separador = "geral" | "claude" | "transcricao";
 /** Em que parte da folha se mostra um erro. */
-export type Sitio = "curso" | "pasta" | "claude" | "chave" | "modelo";
+export type Sitio = "curso" | "pasta" | "claude" | "chave" | "modelo" | "versao";
 
 export interface FolhaDefinicoes {
   tipo: "definicoes";
@@ -26,6 +26,8 @@ export interface FolhaDefinicoes {
   /** Há alguma coisa escrita no campo da chave. */
   haChave: boolean;
   aVerificar: boolean;
+  /** Uma versão nova do Recap: a procurar, ou a última procura não encontrou nenhuma. */
+  procura: "aProcurar" | "emDia" | null;
   erro: { sitio: Sitio; texto: string } | null;
 }
 
@@ -57,7 +59,7 @@ export function abrirDefinicoes(loja: Loja, separador: Separador = "geral"): voi
   if (folhaDe(loja)) return mudar(loja, { separador });
   loja.abrirFolha({
     tipo: "definicoes", separador, definicoes: null, erroAoLer: null, curso: loja.e.curso, preferencias: null, contexto: null, caminho: null, haChave: false,
-    aVerificar: false, erro: null,
+    aVerificar: false, procura: null, erro: null,
   });
   void lerDefinicoes(loja);
   void lerPreferencias(loja);
@@ -90,7 +92,7 @@ export async function fecharDefinicoes(loja: Loja): Promise<void> {
   if ((curso && caminho) || jaSabe) loja.fecharFolha("definicoes");
 }
 
-async function fazer(loja: Loja, sitio: Sitio, f: () => Promise<void>): Promise<boolean> {
+export async function fazer(loja: Loja, sitio: Sitio, f: () => Promise<void>): Promise<boolean> {
   mudar(loja, { erro: null });
   try {
     await f();

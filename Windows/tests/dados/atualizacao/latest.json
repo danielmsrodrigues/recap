@@ -1,0 +1,11 @@
+{
+  "version": "9.9.9",
+  "notes": "Uma linha.\nOutra linha.",
+  "pub_date": "2026-12-02T15:00:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRSFRyY2pUSlVaaWZMeE5TcDBpaXJObmE0MUkyK2U2c2dndzg1ZWc1bjZJWC9nMmZPUG9JYWRocjdIelJtSU9uR2xuejZQVGZIWFIrYU1hVXJWaVJySjhEZHFpRVBTQ3dRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjM2NjYwCWZpbGU6UmVjYXBfOS45LjlfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuOS45CjdwOEhGY1hTcWtnOEFIQW5DNGR3Nmt5Znh1WVBnRkpVQmhDT0NabE5ZNmk3S2dCc3l1SldjUmRiTnNIRS95eTVZNElHSWZpQ3Z5RFVEdEFzTERsREFRPT0K",
+      "url": "https://github.com/danielmsrodrigues/recap-windows/releases/download/v9.9.9/Recap_9.9.9_x64-setup.exe"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "jobs": [
+    {
+      "estado": "emEspera",
+      "gerarApontamentos": false,
+      "id": "6f1c1c0e-5f0e-4b7e-9d43-0a4a3f0f9a11",
+      "pastaAula": "{AULA}",
+      "soApontamentos": false,
+      "titulo": "Discurso",
+      "video": "{AUDIO}"
+    }
+  ]
+}

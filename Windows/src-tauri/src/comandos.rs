@@ -2,6 +2,7 @@
 //! disco, pela rede ou por um trinco), e abrem as janelas do sistema para escolher ficheiros.
 
 use crate::aplicacao::{Aplicacao, EXTENSOES};
+use crate::atualizacoes::Atualizacoes;
 use crate::dto::*;
 use std::sync::Arc;
 use tauri::{async_runtime, AppHandle, Manager, State, WebviewWindow};
@@ -15,8 +16,9 @@ pub(crate) async fn a_parte<T: Send + 'static>(app: App<'_>, f: impl FnOnce(&Arc
 }
 
 #[tauri::command]
-pub async fn arranque(app: App<'_>) -> R<ArranqueDto> {
-    a_parte(app, |a| Ok(a.arranque())).await
+pub async fn arranque(app: App<'_>, tauri: AppHandle) -> R<ArranqueDto> {
+    let atualizacoes = tauri.state::<Atualizacoes>().ligadas();
+    a_parte(app, move |a| Ok(ArranqueDto { atualizacoes, ..a.arranque() })).await
 }
 
 #[tauri::command]

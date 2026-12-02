@@ -22,6 +22,8 @@ uuid = { version = "1", default-features = false, features = ["v4"] }
 sha2 = "0.10"
 # Uma só janela do Recap: a segunda vez que se abre, aparece a primeira.
 tauri-plugin-single-instance = "2.5"
+# Descarregar, conferir a assinatura e correr o instalador de uma versão nova. Sem o "zip": o nosso é o próprio instalador.
+tauri-plugin-updater = { version = "~2.13", default-features = false, features = ["rustls-tls", "system-proxy"] }
 # Vigiar a pasta das aulas (no Windows, ReadDirectoryChangesW).
 notify = "9"
 # A janela do sistema para escolher vídeos, aberta do lado do Rust: a página nunca vê nem manda caminhos de ficheiros.

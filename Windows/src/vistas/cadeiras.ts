@@ -9,6 +9,7 @@ import { h, type Filho, type No } from "../dom";
 import type { Filtro, Loja } from "../estado";
 import { chaveDoSemestre, estadoDaCadeira, matizes, porRever, semana, semestres, todasAsAulas } from "../revisao";
 import type { Cadeira } from "../tipos";
+import { botaoDaAtualizacao } from "./atualizacao";
 import { fila } from "./fila";
 
 export function barraLateral(loja: Loja): No {
@@ -77,6 +78,7 @@ export function barraLateral(loja: Loja): No {
     h(
       "div",
       { classe: "rodape" },
+      botaoDaAtualizacao(loja),
       e.cadeiras?.organizacao !== "nenhuma" && periodos.length > 0 &&
         escolha(loja, {
           id: "semestre", rotulo: e.cadeiras?.organizacao === "ano" ? "Ano" : maiuscula(e.cadeiras?.periodo ?? "semestre"), classe: "seletor-semestre",
