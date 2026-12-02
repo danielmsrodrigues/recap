@@ -147,6 +147,11 @@ fn iguais(a: &Path, b: &Path) -> bool {
 /// original em `aula.json` (`nomesPDFs`), sem mexer no resto do ficheiro. Um PDF igual a um já juntado não se junta
 /// outra vez: devolve o número desse. O limite conta também com os materiais: vão todos no mesmo pedido.
 pub fn juntar_pdf(origem: &Path, aula: &Path) -> Result<u32, ErroAnexo> {
+    juntar_pdf_com(origem, aula, &|ficheiro, meta| gravar(ficheiro, &Documento::novo(meta.clone())))
+}
+
+/// O mesmo, com a gravação do `aula.json` à vista (para se poder testar que ela falhar não deixa nada para trás).
+pub fn juntar_pdf_com(origem: &Path, aula: &Path, gravar_meta: &dyn Fn(&Path, &AulaMeta) -> Result<(), ErroDisco>) -> Result<u32, ErroAnexo> {
     let nome_original = origem.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tamanho_origem = fs::metadata(caminho_fs(origem)).map_err(|_| ErroAnexo::NaoLido(nome_original.clone()))?.len();
     let existentes = pdfs_professor(aula, &BTreeMap::new())?;
@@ -183,20 +188,21 @@ pub fn juntar_pdf(origem: &Path, aula: &Path) -> Result<u32, ErroAnexo> {
     let numero = existentes.iter().map(|p| p.numero).max().unwrap_or(0) + 1;
     let pdf = PdfProfessor { numero, nome: Some(nome_original.clone()) };
     let dados = fs::read(caminho_fs(origem)).map_err(|_| ErroAnexo::NaoLido(nome_original.clone()))?;
-    // Um ficheiro novo, não uma cópia. Depois de o PDF estar guardado, apagam-se as páginas de um PDF removido que tinha
-    // este número: se não se conseguir, desfaz-se tudo (páginas velhas ao lado do PDF novo seriam páginas trocadas).
-    let destino = pdf.caminho(aula);
-    gravar_bytes(&destino, &dados)?;
+    // Primeiro as páginas antigas (de um PDF removido que tinha este número); só depois o PDF. Assim o PDF novo nunca
+    // existe ao lado de páginas velhas, nem depois de uma falha a meio. Se não se apagam, nada se escreveu.
     if let Err(e) = apagar_paginas(&pdf, aula) {
-        let _ = fs::remove_file(caminho_fs(&destino));
         return Err(ErroAnexo::Falhou(format!(
             "Não foi possível apagar as imagens antigas das páginas do PDF {numero} ({e}); o PDF \"{}\" não foi juntado. Fecha o que as esteja a usar e tenta de novo.",
             pdf.titulo()
         )));
     }
+    // Um ficheiro novo, não uma cópia.
+    let destino = pdf.caminho(aula);
+    gravar_bytes(&destino, &dados)?;
     if let Some(mut meta) = meta {
         meta.nomes_pdfs.get_or_insert_with(BTreeMap::new).insert(pdf.ficheiro(), nome_original);
-        if let Err(e) = gravar(&ficheiro_meta, &Documento::novo(meta)) {
+        if let Err(e) = gravar_meta(&ficheiro_meta, &meta) {
+            // Sem o nome guardado não fica o PDF (e as páginas antigas já se foram: o próximo desenho é limpo).
             let _ = fs::remove_file(caminho_fs(&destino));
             return Err(e.into());
         }

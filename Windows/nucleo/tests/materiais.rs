@@ -915,6 +915,72 @@ fn se_nao_se_apagam_as_paginas_antigas_o_pdf_nao_fica() {
     let Some(_g) = SemAcesso::tirar(&aula.join("slides-pdf-2/fundo")) else { return };
     let erro = materiais::juntar_pdf(&bytes("Tema 2.pdf", b"%PDF-2", &p), &aula).unwrap_err();
     assert!(erro.to_string().contains("páginas"), "{erro}");
-    assert!(!aula.join("slides-professor-2.pdf").exists(), "o PDF novo não fica com páginas velhas");
+    assert!(!aula.join("slides-professor-2.pdf").exists(), "o PDF novo nunca chegou a ser escrito");
+    assert!(aula.join("slides-pdf-2/fundo").exists());
     assert!(!fs::read_to_string(aula.join("aula.json")).unwrap().contains("nomesPDFs"));
+}
+
+// ---------------------------------------------------------------------------
+// Ronda 2 de correções
+// ---------------------------------------------------------------------------
+
+fn pptx_com_alvos(alvos: &[&str], extras: &[(&str, &str)]) -> Vec<u8> {
+    let slide = |t: &str| format!(r#"<p:sld xmlns:a="a"><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>"#);
+    let ids: String = (1..=alvos.len()).map(|i| format!(r#"<p:sldId id="{}" r:id="rId{i}"/>"#, 255 + i)).collect();
+    let apresentacao = format!(r#"<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"#);
+    let rels: String = alvos.iter().enumerate().map(|(i, a)| format!(r#"<Relationship Id="rId{}" Target="{a}"/>"#, i + 1)).collect();
+    let rels = format!("<Relationships>{rels}</Relationships>");
+    let (s1, s2, s3, s4) = (slide("Um"), slide("Dois"), slide("Três"), slide("Quatro"));
+    let mut entradas: Vec<(&str, &str)> = vec![
+        ("ppt/presentation.xml", &apresentacao),
+        ("ppt/_rels/presentation.xml.rels", &rels),
+        ("ppt/slides/slide1.xml", &s1),
+        ("ppt/slides/slide2.xml", &s2),
+        ("ppt/slides/slide3.xml", &s3),
+        ("ppt/slides/slide4.xml", &s4),
+    ];
+    entradas.retain(|(nome, _)| !extras.iter().any(|(e, _)| e == nome));
+    entradas.extend_from_slice(extras);
+    zip(&entradas)
+}
+
+#[test]
+fn os_alvos_dos_slides_levam_se_pelo_caminho_normalizado() {
+    // Absoluto, com `..`, com `./`, e com `..` a mais (nunca passa da raiz do zip).
+    let z = pptx_com_alvos(&["/ppt/slides/slide4.xml", "../ppt/slides/slide3.xml", "./slides/slide2.xml", "slides/../slides/slide1.xml"], &[]);
+    assert_eq!(office::apresentacao(&z, 1000).unwrap().texto, "## Slide 1\nQuatro\n\n## Slide 2\nTrês\n\n## Slide 3\nDois\n\n## Slide 4\nUm");
+    let acima = pptx_com_alvos(&["../../../ppt/slides/slide3.xml", "slides/slide1.xml"], &[]);
+    assert_eq!(office::apresentacao(&acima, 1000).unwrap().texto, "## Slide 1\nTrês\n\n## Slide 2\nUm");
+}
+
+#[test]
+fn se_um_alvo_nao_se_resolve_volta_a_ordem_dos_ficheiros_sem_perder_slides() {
+    let z = pptx_com_alvos(&["slides/slide3.xml", "slides/nao-existe.xml", "slides/slide1.xml"], &[]);
+    let t = office::apresentacao(&z, 1000).unwrap().texto;
+    assert_eq!(t, "## Slide 1\nUm\n\n## Slide 2\nDois\n\n## Slide 3\nTrês\n\n## Slide 4\nQuatro");
+}
+
+#[test]
+fn um_slide_listado_que_nao_se_abre_e_erro() {
+    // Um slide cujo XML não se lê: o erro sobe (e vira um aviso), o slide não desaparece em silêncio.
+    let xml = r#"<p:sld xmlns:a="a"><a:p><a:r><a:t>aberto"#;
+    let z = pptx_com_alvos(&["slides/slide1.xml", "slides/slide2.xml"], &[("ppt/slides/slide2.xml", xml)]);
+    assert!(office::apresentacao(&z, 1000).is_err());
+}
+
+#[test]
+fn a_nova_ordem_apaga_as_paginas_antigas_antes_de_escrever_o_pdf() {
+    let p = Pasta::nova();
+    let aula = p.caminho("aula");
+    escrever(&aula.join("aula.json"), r#"{"titulo":"A","data":"2026-10-24T10:00:00Z"}"#);
+    escrever(&aula.join("slides-pdf-2/pagina-01.jpg"), "antiga");
+    fs::write(aula.join("slides-professor.pdf"), b"%PDF-1").unwrap();
+    let falha = |_: &Path, _: &nucleo::modelos::AulaMeta| Err(nucleo::disco::ErroDisco::Escrita("sem espaço".into()));
+    let erro = materiais::juntar_pdf_com(&bytes("Tema 2.pdf", b"%PDF-2", &p), &aula, &falha).unwrap_err();
+    assert!(erro.to_string().contains("sem espaço"), "{erro}");
+    assert!(!aula.join("slides-professor-2.pdf").exists(), "sem PDF");
+    assert!(!aula.join("slides-pdf-2").exists(), "sem páginas antigas");
+    assert!(!fs::read_to_string(aula.join("aula.json")).unwrap().contains("nomesPDFs"));
+    // Tentar outra vez, agora a sério, junta-o.
+    assert_eq!(materiais::juntar_pdf(&bytes("Tema 2.pdf", b"%PDF-2", &p), &aula).unwrap(), 2);
 }

@@ -210,9 +210,30 @@ pub fn documento(dados: &[u8], maximo: usize) -> Result<Texto, String> {
     Ok(saida.pronta())
 }
 
+/// O caminho de um alvo das relações (relativo à pasta `ppt/`, ou absoluto com `/`) dentro do zip, com os `.` e os
+/// `..` resolvidos. Nunca sobe acima da raiz do zip.
+fn caminho_do_alvo(alvo: &str) -> String {
+    let (base, resto): (&[&str], &str) = match alvo.strip_prefix('/') {
+        Some(sem) => (&[], sem),
+        None => (&["ppt"], alvo),
+    };
+    let mut partes: Vec<&str> = base.to_vec();
+    for p in resto.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                partes.pop();
+            }
+            outra => partes.push(outra),
+        }
+    }
+    partes.join("/")
+}
+
 /// Os slides pela ordem da apresentação: a lista `sldIdLst` de `ppt/presentation.xml`, com os caminhos de
-/// `ppt/_rels/presentation.xml.rels`. `None` se um deles falta ou não se lê (ou a lista está vazia). O que não está
-/// na lista (um slide apagado que ficou no zip) não é um slide.
+/// `ppt/_rels/presentation.xml.rels`. `None` se um deles falta ou não se lê, se a lista está vazia ou se algum
+/// slide da lista não se resolve (nesse caso vale a ordem dos ficheiros, que não perde nenhum). O que não está na
+/// lista (um slide apagado que ficou no zip) não é um slide.
 fn slides_pela_apresentacao(zip: &mut Zip<'_>) -> Option<Vec<String>> {
     let mut ids: Vec<String> = Vec::new();
     percorrer(entrada(zip, "ppt/presentation.xml").ok()??, |m| {
@@ -227,15 +248,12 @@ fn slides_pela_apresentacao(zip: &mut Zip<'_>) -> Option<Vec<String>> {
     })
     .ok()?;
     let ligacoes = ligacoes(entrada(zip, "ppt/_rels/presentation.xml.rels").ok()??).ok()?;
-    let caminhos: Vec<String> = ids
-        .iter()
-        .filter_map(|id| ligacoes.get(id))
-        .map(|alvo| match alvo.strip_prefix('/') {
-            Some(sem) => sem.to_string(),
-            None => format!("ppt/{alvo}"),
-        })
-        .filter(|c| zip.by_name(c).is_ok())
-        .collect();
+    let mut caminhos: Vec<String> = Vec::new();
+    for id in &ids {
+        let caminho = caminho_do_alvo(ligacoes.get(id)?);
+        zip.by_name(&caminho).ok()?;
+        caminhos.push(caminho);
+    }
     (!caminhos.is_empty()).then_some(caminhos)
 }
 

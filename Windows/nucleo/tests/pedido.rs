@@ -172,14 +172,17 @@ fn conferir_pedido(fonte: &str) -> Result<(), String> {
         let exprs: Vec<&str> = exprs.iter().map(String::as_str).collect();
         swift::verificar(simbolo, &lits, pecas, &exprs)?;
     }
-    for corpo in [bloco_apos(fonte, "static func conteudo(_ c: ContextoAula) -> [BlocoConteudo] {"), bloco_apos(fonte, "static func materiais(_ c: ContextoAula) -> [BlocoConteudo] {")] {
+    for ancora in ["static func conteudo(_ c: ContextoAula) -> [BlocoConteudo] {", "static func materiais(_ c: ContextoAula) -> [BlocoConteudo] {"] {
+        let corpo = bloco_apos(fonte, ancora);
+        // As linhas dos literais contam-se a partir do início do corpo: soma-se a linha onde ele começa.
+        let antes = fonte.find(ancora).map(|i| fonte[..i].matches('\n').count()).unwrap_or(0);
         for l in literais(&corpo) {
             let coberto = casos.iter().any(|(_, pecas, _)| l.pecas.iter().map(String::as_str).eq(pecas.iter().copied()))
                 || (l.exprs.is_empty() && ESTRUTURAIS.contains(&l.pecas[0].as_str()));
             if !coberto {
                 return Err(format!(
                     "NotesGenerator.swift, linha {}: o texto «{}» não está no Rust (pedido_textos.rs) nem é estrutural. Acrescenta-o ao pedido e a este teste.",
-                    l.linha,
+                    l.linha + antes,
                     l.pecas.join("…")
                 ));
             }
@@ -203,10 +206,13 @@ fn o_verificador_apanha_o_que_se_acrescenta_ou_muda_no_swift() {
     assert!(fonte.contains(ancora));
     let com_frase = fonte.replacen(ancora, "        pedido += \"\\n\\nUma frase nova do Mac.\"\n        if !c.naoPercebi.isEmpty {", 1);
     let erro = conferir_pedido(&com_frase).unwrap_err();
-    assert!(erro.contains("Uma frase nova do Mac.") && erro.contains("linha"), "{erro}");
+    let linha_real = com_frase.lines().position(|l| l.contains("Uma frase nova do Mac.")).unwrap() + 1;
+    assert!(erro.contains("Uma frase nova do Mac.") && erro.contains(&format!("linha {linha_real}:")), "{erro} (esperava a linha {linha_real})");
     // Uma frase nova no cabeçalho do material.
     let com_outra = fonte.replacen("        var blocos: [BlocoConteudo] = [.texto(cabecalho)]", "        blocos.append(.texto(\"Outra frase.\"))\n        var blocos: [BlocoConteudo] = [.texto(cabecalho)]", 1);
-    assert!(conferir_pedido(&com_outra).unwrap_err().contains("Outra frase."));
+    let erro = conferir_pedido(&com_outra).unwrap_err();
+    let linha_real = com_outra.lines().position(|l| l.contains("Outra frase.")).unwrap() + 1;
+    assert!(erro.contains("Outra frase.") && erro.contains(&format!("linha {linha_real}:")), "{erro}");
     // Uma letra mudada num texto que já existe.
     let mudada = fonte.replacen("seguindo as instruções.", "seguindo as instruçoes.", 1);
     assert!(conferir_pedido(&mudada).unwrap_err().contains("instruçoes"));
