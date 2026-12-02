@@ -75,11 +75,11 @@ describe("partilhados.mjs", () => {
     expect(csp).not.toMatch(/https:|\*|unsafe-eval/);
     expect(regras.get("img-src")).toBe("'self' data: http://recap-aula.localhost recap-aula:");
     const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-    expect(scripts.slice(0, 3)).toEqual(["ponte.js", "html.js", "blocos.js"]);
+    expect(scripts.slice(0, 4)).toEqual(["ponte.js", "html.js", "blocos.js", "conversa.js"]);
     expect(scripts.at(-1)).toBe("notes.js");
     expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf("<script"));
     expect(html.indexOf('href="notas.css"')).toBeGreaterThan(html.indexOf('href="notes.css"'));
-    const tirar = (t: string) => t.replace(/<meta http-equiv[^>]*>\n/, "").replace('<script src="ponte.js"></script>\n<script src="html.js"></script>\n<script src="blocos.js"></script>\n', "").replace('<link rel="stylesheet" href="notas.css">\n', "");
+    const tirar = (t: string) => t.replace(/<meta http-equiv[^>]*>\n/, "").replace('<script src="ponte.js"></script>\n<script src="html.js"></script>\n<script src="blocos.js"></script>\n<script src="conversa.js"></script>\n', "").replace('<link rel="stylesheet" href="notas.css">\n', "");
     expect(tirar(html)).toBe(doRepo("Web", "notes.html"));
     expect(ler("public", "web", "ponte.js")).toBe(doRepo("Windows", "src", "notas", "pagina.js"));
   });

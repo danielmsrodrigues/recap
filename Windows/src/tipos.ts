@@ -141,6 +141,8 @@ export interface Segmento {
 export interface Videos {
   videos: VideoOferecido[];
   ignorados: number;
+  /** Os que não eram vídeos, largados na janela: com este `id` juntam-se à aula aberta. */
+  materiais: string | null;
 }
 
 export interface VideoOferecido {
@@ -231,5 +233,68 @@ export interface Preparacao {
   completa: boolean;
 }
 
+/** O que há na pasta de uma aula para o painel Estudo e para os materiais. */
+export interface Estudo {
+  perguntas: Pergunta[];
+  /** Há perguntas, mas não se leem. */
+  perguntasPorLer: string | null;
+  exercicios: string | null;
+  exerciciosPorLer: string | null;
+  materiais: Material[];
+  materiaisPorLer: string | null;
+}
+
+export interface Pergunta {
+  id: string;
+  pergunta: string;
+  resposta: string;
+  citacao: Citacao | null;
+  /** Os nomes dos ficheiros que se lhe juntaram no Mac. */
+  anexos: string[];
+}
+
+export interface Citacao {
+  /** Nos apontamentos em Markdown; na transcrição tal como foi dito. */
+  texto: string;
+  origem: string;
+  /** Segundos (só na transcrição). */
+  inicio: number | null;
+}
+
+export interface Material {
+  id: string;
+  nome: string;
+  bytes: number;
+  /** "pdf", "imagem", "folha", "documento", "apresentacao", "texto" ou "outro". */
+  tipo: string;
+}
+
+export interface PedidoPergunta {
+  aula: Caminho;
+  pergunta: string;
+  citacao: Citacao | null;
+}
+
+export type TipoDePedido = "pergunta" | "exercicios";
+
+/** Um pedido ao Claude que corre, falhou ou está por guardar. */
+export interface PedidoEstudo {
+  tipo: TipoDePedido;
+  estado: "aCorrer" | "porGuardar" | "falhou";
+  pergunta: string | null;
+  citacao: Citacao | null;
+  /** O que já chegou. */
+  texto: string;
+  erro: string | null;
+}
+
+export interface Juntados {
+  pdfs: number;
+  outros: number;
+  total: number;
+  /** Porque é que se parou; o que entrou antes fica. */
+  erro: string | null;
+}
+
 /** "aEditar": só falta a página gravar os apontamentos que se estão a editar. */
-export type MotivoFecho = "aProcessar" | "porGuardar" | "aEditar";
+export type MotivoFecho = "aProcessar" | "porGuardar" | "aEstudar" | "respostaPorGuardar" | "aEditar";

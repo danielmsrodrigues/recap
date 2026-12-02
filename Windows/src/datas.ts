@@ -55,6 +55,12 @@ export function megas(bytes: number): string {
   return `${Math.round(bytes / 1_000_000)} MB`;
 }
 
+/** "2,4 MB", "340 KB" */
+export function tamanho(bytes: number): string {
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1).replace(".", ",").replace(/,0$/, "")} MB`;
+  return bytes >= 1000 ? `${Math.round(bytes / 1000)} KB` : `${bytes} bytes`;
+}
+
 /** "1 aula", "3 aulas" */
 export function contar(n: number, um: string, varios: string): string {
   return `${n} ${n === 1 ? um : varios}`;

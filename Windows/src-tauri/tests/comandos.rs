@@ -7,6 +7,8 @@ mod comum;
 mod apontamentos;
 #[path = "comandos/esquema.rs"]
 mod esquema;
+#[path = "comandos/estudo.rs"]
+mod estudo;
 
 use comum::claude_fingido::resposta;
 use comum::servicos_fingidos::{ate, ServicosFingidos};
@@ -44,6 +46,10 @@ struct SistemaFingido {
     abertas: Mutex<Vec<PathBuf>>,
     ligacoes: Mutex<Vec<String>>,
     versoes_pedidas: AtomicUsize,
+    /// Os ficheiros abertos, e se foi só para os ler como texto.
+    ficheiros: Mutex<Vec<(PathBuf, bool)>>,
+    lixo: Mutex<Vec<PathBuf>>,
+    sem_lixo: Mutex<Option<String>>,
 }
 
 impl Sistema for SistemaFingido {
@@ -73,6 +79,17 @@ impl Sistema for SistemaFingido {
     fn abrir_ligacao(&self, url: &str) -> Result<(), String> {
         self.ligacoes.lock().unwrap().push(url.to_string());
         Ok(())
+    }
+    fn abrir_ficheiro(&self, ficheiro: &Path, como_texto: bool) -> Result<(), String> {
+        self.ficheiros.lock().unwrap().push((ficheiro.to_path_buf(), como_texto));
+        Ok(())
+    }
+    fn para_o_lixo(&self, caminho: &Path) -> Result<(), String> {
+        if let Some(e) = self.sem_lixo.lock().unwrap().clone() {
+            return Err(e);
+        }
+        self.lixo.lock().unwrap().push(caminho.to_path_buf());
+        fs::remove_file(caminho).or_else(|_| fs::remove_dir_all(caminho)).map_err(|e| e.to_string())
     }
 }
 

@@ -2,6 +2,7 @@
 // desenhar a janela (ver `app.ts`).
 
 import { erroUi, type Api } from "./api";
+import { destinoDe, estudoVazio, PainelEstudo, type EstadoEstudo } from "./estudo";
 import { Edicao, type EstadoEdicao } from "./notas/edicao";
 import { Notas, type Formato, type Ligacao, type Procura } from "./notas/ponte";
 import { resolver, seccoes } from "./notas/seccoes";
@@ -11,7 +12,7 @@ import type {
   Resultado, Semestre, VideoOferecido, Videos,
 } from "./tipos";
 
-export type Separador = "apontamentos" | "transcricao";
+export type Separador = "apontamentos" | "transcricao" | "materiais";
 
 /** Onde ir numa aula: um momento da transcrição, um texto dos apontamentos (o primeiro que existir) ou uma secção deles. */
 export interface Sitio {
@@ -95,7 +96,8 @@ export interface Estado {
   folhas: Folha[];
   /** Vídeos à espera da vez na folha de importar. */
   videos: VideoOferecido[];
-  arrasto: boolean;
+  arrasto: "videos" | "materiais" | null;
+  estudo: EstadoEstudo;
   /** A caixa de escolha aberta e a opção onde se está. */
   escolha: { id: string; ativa: number } | null;
   revista: { aula: Aula; proxima: Aula | null } | null;
@@ -160,7 +162,7 @@ export class Loja {
   e: Estado = {
     pronto: false, erro: null, arranque: null, cursos: [], curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" },
     selecao: null, ...OUTRA_AULA, desenhada: null, edicao: null, formato: SEM_FORMATO, avisosNotas: [], pesquisa: "", resultados: null,
-    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: false, escolha: null, revista: null, falha: null,
+    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: null, estudo: estudoVazio(), escolha: null, revista: null, falha: null,
   };
   private relogioRevista?: ReturnType<typeof setTimeout>;
   private relogioProcura?: ReturnType<typeof setTimeout>;
@@ -171,6 +173,7 @@ export class Loja {
   private mudancas = 0;
   private porVerificar = false;
   readonly notas = new Notas();
+  readonly estudo = new PainelEstudo(this);
   private edicao: Edicao | null = null;
   /** O que falta fazer na página quando a aula pedida lá estiver. */
   private sitio: { chave: Chave; sitio: Sitio } | null = null;
@@ -199,7 +202,8 @@ export class Loja {
     n.em("ligacao", (url) => void this.tentar(() => this.api.abrirLigacao(url)));
     // A editar, carregar num momento ou numa secção é só pôr lá o cursor.
     n.em("timestamp", (tempo) => this.e.selecao && !this.e.edicao && this.abrirAula(this.e.selecao, { tempo }));
-    n.em("seccao", (seccao) => this.e.selecao && !this.e.edicao && this.abrirAula(this.e.selecao, { seccao }));
+    n.em("seccao", (seccao) => this.e.selecao && !this.e.edicao && this.abrirLigacaoDaAula(this.e.selecao, seccao));
+    n.em("perguntar", (texto) => this.estudo.citar({ texto, origem: "apontamentos", inicio: null }));
   }
 
   mudar(m: Partial<Estado>): void {
@@ -215,6 +219,7 @@ export class Loja {
       ouvir(this.api.ouvir("fila", () => void this.lerFila())),
       ouvir(this.api.ouvir("modelo", () => void this.lerPreparacao())),
       ouvir(this.api.ouvir("pasta-mudou", () => void this.reler())),
+      ouvir(this.api.ouvir("estudo", () => void this.estudo.lerPedidos())),
       ouvir(this.api.ouvir("videos", (v) => this.receberVideos(v))),
       ouvir(this.api.ouvir("arrasto", (arrasto) => this.mudar({ arrasto }))),
       ouvir(this.api.ouvir("fecho-pedido", (m) => void this.perguntarSeFecha(m))),
@@ -222,7 +227,7 @@ export class Loja {
     try {
       const arranque = await this.api.arranque();
       this.mudar({ arranque, curso: lembrar.ler("curso") ?? "" });
-      if (arranque.cores) this.notas.cores(arranque.cores);
+      if (arranque.cores) [this.notas, this.estudo.pagina].forEach((n) => n.cores(arranque.cores!));
     } catch (e) {
       this.mudar({ erro: erroUi(e) });
     }
@@ -236,6 +241,7 @@ export class Loja {
     clearTimeout(this.relogioProcura);
     this.edicao?.abandonar();
     this.notas.desligar();
+    this.estudo.pagina.desligar();
   }
 
   // MARK: Os cursos e as cadeiras
@@ -336,6 +342,10 @@ export class Loja {
     return this.aulaDe(chave)?.pasta ?? this.jobDe(chave)?.pasta ?? null;
   }
 
+  pastaDaAberta(): Caminho | null {
+    return this.e.selecao && this.pastaDe(this.e.selecao);
+  }
+
   filtrar(filtro: Filtro): void {
     // "Início" fecha a aula aberta.
     if (filtro.tipo === "inicio") this.sair(() => this.mudar({ filtro, selecao: null, ...OUTRA_AULA }));
@@ -347,6 +357,12 @@ export class Loja {
   abrirAula(chave: Chave, sitio?: Sitio): void {
     if (chave === this.e.selecao) this.irPara(chave, sitio);
     else this.sair(() => this.irPara(chave, sitio));
+  }
+
+  /** Um link para uma secção dos apontamentos desta aula, ou de outra da cadeira (`#<aula>/<secção>`). */
+  abrirLigacaoDaAula(chave: Chave, l: Ligacao): void {
+    const { aula, seccao } = destinoDe(l, this.todas().find((c) => c.aulas.some((a) => a.chave === chave))?.aulas ?? []);
+    this.abrirAula(aula?.chave ?? chave, { seccao });
   }
 
   private irPara(chave: Chave, sitio: Sitio = {}): void {
@@ -374,6 +390,7 @@ export class Loja {
     // Já se abriu outra: pedir esta tirava a vez à dela.
     if (!pasta || this.e.selecao !== chave) return;
     const vez = ++this.vez.aula;
+    void this.estudo.ler();
     try {
       const aberta = await this.api.aula(pasta);
       if (vez !== this.vez.aula || this.e.selecao !== chave) return;
@@ -426,6 +443,7 @@ export class Loja {
 
   /** O Windows passou de claro para escuro: o resto muda sozinho, mas os esquemas têm as cores escritas no desenho. */
   mudouTema(): void {
+    this.estudo.mudouTema();
     if (this.e.edicao || !this.notasAMostrar()?.md.includes("```mermaid")) return;
     this.notas.recarregar();
   }
@@ -665,7 +683,8 @@ export class Loja {
     clearTimeout(this.relogioRevista);
   }
 
-  gerar(aula: Aula): void {
+  /** `porque`: o que dizer primeiro, se foi o Recap a propô-lo. */
+  gerar(aula: Aula, porque?: string): void {
     const { aberta } = this.e;
     if (this.edicao) return;
     const fazer = () => {
@@ -673,7 +692,7 @@ export class Loja {
       this.mudar({ separador: "apontamentos" });
       void this.tentar(() => this.api.gerarApontamentos(aula.pasta));
     };
-    const paragrafos: string[] = [];
+    const paragrafos: string[] = porque ? [porque] : [];
     if (aula.temApontamentos) {
       paragrafos.push("Os apontamentos atuais são substituídos e ficam guardados em apontamentos.anterior.md. A transcrição e os slides são reutilizados.");
       if (aberta?.edicoesManuais) paragrafos.push("Atenção: fizeste alterações à mão depois da última geração.");
@@ -805,6 +824,18 @@ export class Loja {
       }
     }
     if (motivo === "aEditar") return responder(true)();
+    if (motivo === "aEstudar" || motivo === "respostaPorGuardar") {
+      const aMeio = motivo === "aEstudar";
+      return this.abrirFecho({
+        tipo: "confirmar", fecho: motivo, titulo: aMeio ? "Há uma resposta a meio" : "Há uma resposta por guardar",
+        paragrafos: [
+          aMeio
+            ? "O Claude ainda está a escrever, no painel Estudo. Se fechares agora, o que ele fez perde-se e tens de o pedir outra vez."
+            : "O Claude já acabou, mas o Recap não conseguiu guardar no disco o que ele escreveu. Se fechares agora, perde-se. Abre o painel Estudo dessa aula e carrega em \"Guardar agora\".",
+        ],
+        sim: "Fechar e perder", nao: "Ficar aqui", perde: true, aoSim: responder(true), aoNao: responder(false),
+      });
+    }
     const aProcessar = motivo === "aProcessar";
     this.abrirFecho({
       tipo: "confirmar",
@@ -843,13 +874,17 @@ export class Loja {
 
   receberVideos(v: Videos): void {
     if (this.semPasta()) {
-      this.mudar({ falha: "A pasta das aulas não está acessível. Quando ela voltar, larga o vídeo outra vez.", arrasto: false });
+      this.mudar({ falha: "A pasta das aulas não está acessível. Quando ela voltar, larga o vídeo outra vez.", arrasto: null });
       return;
     }
-    const falha = v.ignorados
+    // Um PDF ou um Excel largado numa aula é um material dela.
+    const aberta = this.e.folhas.length ? null : this.estudo.aula();
+    const paraAAula = v.materiais !== null && aberta !== null;
+    if (paraAAula) void this.estudo.juntarLargados(aberta, v.materiais!);
+    const falha = v.ignorados && !paraAAula
       ? `Só são aceites vídeos .mp4, .mov, .m4v ou .mkv (${v.ignorados === 1 ? "1 ficheiro ignorado" : `${v.ignorados} ficheiros ignorados`}).`
       : this.e.falha;
-    this.mudar({ videos: [...this.e.videos, ...v.videos], falha, arrasto: false });
+    this.mudar({ videos: [...this.e.videos, ...v.videos], falha, arrasto: null });
     if (!this.e.folhas.some((f) => f.tipo === "importar")) this.proximoVideo();
   }
 

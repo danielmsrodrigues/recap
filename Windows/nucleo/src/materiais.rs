@@ -4,9 +4,9 @@
 //! não aparecem como slides. `Materiais.swift` e a parte de `Disco.swift` que junta PDFs.
 
 use crate::anexos::{self, ErroAnexo, Tipo};
-use crate::biblioteca::trinco_das_aulas;
+use crate::biblioteca::{alterar_aula, trinco_das_aulas};
 use crate::claude::Bloco;
-use crate::disco::{caminho_fs, gravar, gravar_bytes, ler, listar, Documento, ErroDisco};
+use crate::disco::{caminho_fs, falta, gravar, gravar_bytes, ler, listar, Documento, ErroDisco};
 use crate::modelos::AulaMeta;
 use crate::pdfs::{pdfs_professor, tamanho_pdfs, PdfProfessor};
 use crate::slides::apagar_paginas;
@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 pub const PASTA: &str = "materiais";
@@ -210,4 +211,104 @@ pub fn juntar_pdf_com(origem: &Path, aula: &Path, gravar_meta: &dyn Fn(&Path, &A
         }
     }
     Ok(numero)
+}
+
+// ---------------------------------------------------------------------------
+// Os dois juntos, para a lista da aula
+// ---------------------------------------------------------------------------
+
+/// Um PDF do professor ou outro material, como aparece na aula.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Material {
+    /// O caminho dentro da pasta da aula, com `/`. Serve para o nomear, não para o abrir (ver `achar`).
+    pub id: String,
+    /// O nome original, se se sabe.
+    pub nome: String,
+    pub bytes: u64,
+    pub pdf: bool,
+    pub caminho: PathBuf,
+}
+
+/// Os PDFs, pelo número, e depois os outros, pela ordem em que se juntaram.
+pub fn lista(aula: &Path) -> Result<Vec<Material>, ErroDisco> {
+    // Sem os nomes originais os PDFs aparecem na mesma.
+    let originais = ler::<AulaMeta>(&aula.join(AULA_JSON)).ok().and_then(|d| d.valor.nomes_pdfs).unwrap_or_default();
+    let bytes = |c: &Path| crate::disco::tamanho(c);
+    let mut lista: Vec<Material> = pdfs_professor(aula, &originais)?
+        .into_iter()
+        .map(|p| {
+            let caminho = p.caminho(aula);
+            Material { id: p.ficheiro(), bytes: bytes(&caminho), pdf: true, caminho, nome: p.nome.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| p.titulo()) }
+        })
+        .collect();
+    lista.extend(nomes(aula)?.into_iter().map(|nome| {
+        let caminho = anexos::url(&nome, aula, PASTA);
+        Material { id: format!("{PASTA}/{nome}"), bytes: bytes(&caminho), pdf: false, caminho, nome }
+    }));
+    Ok(lista)
+}
+
+/// O material com este `id`, se for mesmo um dos da lista.
+pub fn achar(aula: &Path, id: &str) -> Result<Option<Material>, ErroDisco> {
+    Ok(lista(aula)?.into_iter().find(|m| m.id == id))
+}
+
+/// Juntar e tirar, um de cada vez: duas levas ao mesmo tempo davam o mesmo número a dois PDFs.
+fn trinco_dos_materiais() -> MutexGuard<'static, ()> {
+    static TRINCO: Mutex<()> = Mutex::new(());
+    TRINCO.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Juntados {
+    pub pdfs: usize,
+    pub outros: usize,
+    /// Porque é que se parou. O que entrou antes fica.
+    pub erro: Option<ErroAnexo>,
+}
+
+/// Junta ficheiros à aula: os PDFs são os slides do professor, o resto são materiais. Os que já lá estão iguais não contam.
+pub fn juntar_tudo(origens: &[PathBuf], aula: &Path) -> Juntados {
+    let _trinco = trinco_dos_materiais();
+    let e_pdf = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    let (pdfs, outros): (Vec<PathBuf>, Vec<PathBuf>) = origens.iter().cloned().partition(e_pdf);
+    let mut feito = Juntados::default();
+    for origem in pdfs.iter().chain(&outros) {
+        let junto = if e_pdf(origem) {
+            pdfs_professor(aula, &BTreeMap::new()).map_err(ErroAnexo::from).and_then(|antes| {
+                let numero = juntar_pdf(origem, aula)?;
+                feito.pdfs += usize::from(antes.iter().all(|p| p.numero != numero));
+                Ok(())
+            })
+        } else {
+            juntar(std::slice::from_ref(origem), aula).map(|nomes| feito.outros += nomes.len())
+        };
+        if let Err(e) = junto {
+            feito.erro = Some(e);
+            break;
+        }
+    }
+    feito
+}
+
+/// Manda um material para o Lixo do sistema (`lixo`), de onde se pode recuperar. Se não der, nada se apaga. Com um PDF vão também
+/// as imagens das páginas dele, como no Mac.
+pub fn remover(aula: &Path, id: &str, lixo: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), ErroAnexo> {
+    let _trinco = trinco_dos_materiais();
+    let m = achar(aula, id)?.ok_or_else(|| ErroAnexo::Falhou("Este ficheiro já não está nesta aula.".to_string()))?;
+    let deitado = lixo(&m.caminho).and_then(|_| if falta(&m.caminho) { Ok(()) } else { Err("o ficheiro continua lá".to_string()) });
+    if let Err(e) = deitado {
+        return Err(ErroAnexo::Falhou(format!("Não foi possível mandar \"{}\" para a Reciclagem: {e}. Não se apagou nada.", m.nome)));
+    }
+    if let Some(numero) = PdfProfessor::numero_do_ficheiro(&m.id).filter(|_| m.pdf) {
+        let paginas = aula.join(PdfProfessor { numero, nome: None }.pasta_paginas());
+        // O PDF já saiu: o que falhar daqui para a frente só deixa coisas a mais, que se arrumam quando se juntar outro.
+        if !falta(&paginas) {
+            let _ = lixo(&paginas);
+        }
+        let _ = alterar_aula(aula, |meta| {
+            meta.nomes_pdfs.as_mut().map(|n| n.remove(&m.id));
+        });
+    }
+    Ok(())
 }

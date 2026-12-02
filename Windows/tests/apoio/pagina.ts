@@ -66,7 +66,7 @@ export function abrirPagina(x: { endereco?: string; app?: { janela: any; origem:
 export function encherIframe(iframe: HTMLIFrameElement, janelaDaApp: any = window): Pagina {
   const origem = janelaDaApp.location.origin;
   // Como no `npm run dev`: a página vem da mesma origem da app.
-  const p = abrirPagina({ endereco: `${origem}/web/notas.html`, app: { janela: janelaDaApp, origem } });
+  const p = abrirPagina({ endereco: new URL(iframe.getAttribute("src")!, origem).href, app: { janela: janelaDaApp, origem } });
   const alvo = {
     postMessage(dados: unknown, destino: string) {
       if (destino !== origem) throw new Error(`mandou para ${destino}`);

@@ -71,6 +71,18 @@ describe("o estilo", () => {
     expect(Math.max(ferramentas, fim)).toBeLessThanOrEqual(coluna(900));
   });
 
+  it("com_o_painel_estudo_ao_lado_a_aula_e_a_barra_de_edicao_ainda_cabem", () => {
+    const colunas = /min-width: (\d+)px\) \{\s*\.janela\.com-estudo \{ grid-template-columns: clamp\((.*?)\) clamp\((.*?)\) minmax\(0, 1fr\) clamp\((.*?)\)/.exec(css)!;
+    const de = Number(colunas[1]);
+    const larga = (c: string, janela: number) => {
+      const [min, vw, max] = c.split(", ").map(parseFloat);
+      return Math.min(max, Math.max(min, (janela * vw) / 100));
+    };
+    for (const janela of [de, 1280, 1440, 1920]) expect(janela - colunas.slice(2).reduce((n, c) => n + larga(c, janela), 0), String(janela)).toBeGreaterThanOrEqual(402);
+    // O mesmo número que faz o painel sair da frente (`PainelEstudo.porCima`).
+    expect(readFileSync(fileURLToPath(new URL("../src/estudo.ts", import.meta.url)), "utf8")).toContain(`(max-width: ${de - 1}px)`);
+  });
+
   it("o_texto_que_nao_cabe_na_procura_acaba_em_reticencias", () => {
     expect(css).toMatch(/input::placeholder\s*\{[^}]*text-overflow: ellipsis/);
   });

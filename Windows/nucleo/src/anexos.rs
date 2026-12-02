@@ -128,6 +128,11 @@ pub fn tipo(nome: &str) -> Option<Tipo> {
     }
 }
 
+/// Todas as extensões que se sabem ler, para a janela de escolher ficheiros.
+pub fn extensoes() -> Vec<&'static str> {
+    [&["pdf", "xlsx", "xlsm", "docx", "pptx"][..], &IMAGENS, &TEXTOS].concat()
+}
+
 /// O tipo MIME de uma imagem pela extensão (`UTType.preferredMIMEType`).
 fn mime_da_imagem(nome: &str) -> &'static str {
     match extensao(nome).as_str() {

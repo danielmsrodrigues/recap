@@ -12,15 +12,19 @@ use crate::definicoes::DefinicoesGuardadas;
 use crate::descargas::{Descargas, Quem};
 use crate::dto::*;
 use crate::esquema::AulasMostradas;
+use crate::estudo::{Estudo, Fase, Recusa, Tipo};
 use crate::servicos::EscolhaDeModelo;
 use crate::sistema::Sistema;
 use crate::vigia::{dentro_de, Armar, Proprias, Vigia};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use nucleo::anexos;
 use nucleo::aula::{ler_transcricao, AULA_JSON};
 use nucleo::biblioteca::{alterar_aula, chave_do_caminho, mesmo_caminho};
-use nucleo::disco::{self, caminho_fs, e_ficheiro, e_pasta, falta, gravar, insistir, ler, nome_de_pasta, ErroDisco};
+use nucleo::disco::{self, caminho_fs, e_ficheiro, e_pasta, falta, gravar, insistir, ler, ler_perguntas, nome_de_pasta, ErroDisco, PERGUNTAS_JSON};
+use nucleo::estudo::{apagar_pergunta, cortar, ler_exercicios, pergunta_a_fazer, Citacao, LIMITE_TRECHO};
 use nucleo::fila::{EstadoJob, Fila, Job};
 use nucleo::geracao::APONTAMENTOS_MD;
+use nucleo::materiais::{self, Material};
 use nucleo::modelos::Extra;
 use nucleo::servicos::Servicos;
 use nucleo::texto::nfc;
@@ -47,12 +51,13 @@ pub enum Aviso {
     Fila,
     Modelo,
     PastaMudou,
+    Estudo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fecho {
     Fechar,
-    /// "aProcessar", "porGuardar" ou "aEditar".
+    /// "aProcessar", "porGuardar", "aEstudar", "respostaPorGuardar" ou "aEditar".
     Perguntar(&'static str),
 }
 
@@ -74,11 +79,14 @@ pub struct Aplicacao {
     descargas: Arc<Descargas>,
     escolha: EscolhaDeModelo,
     fila: RwLock<Option<Fila>>,
+    estudo: Estudo,
     proprias: Arc<Proprias>,
     vigia: Vigia,
     /// Os vídeos oferecidos e ainda não importados, pelo `id`.
     videos: Mutex<HashMap<String, PathBuf>>,
     proximo_video: AtomicU64,
+    /// Os últimos ficheiros largados na janela que não eram vídeos, e o `id` deles.
+    largados: Mutex<Option<(String, Vec<PathBuf>)>>,
     recuperada: AtomicBool,
     pagina_pronta: AtomicBool,
     /// O primeiro pedido de fecho que a página ainda não disse que mostra.
@@ -121,6 +129,8 @@ impl Aplicacao {
         let do_modelo = avisar.clone();
         p.descargas.ao_mudar(Arc::new(move || do_modelo(Aviso::Modelo)));
         let proprias: Arc<Proprias> = Arc::default();
+        let (do_estudo, escritas) = (avisar.clone(), proprias.clone());
+        let estudo = Estudo::novo(p.servicos.clone(), Box::new(move || do_estudo(Aviso::Estudo)), Box::new(move |f| escritas.registar(f)));
         Arc::new_cyclic(|eu: &Weak<Aplicacao>| {
             let (para_a_vigia, para_avisar) = (eu.clone(), eu.clone());
             let da_pasta = avisar.clone();
@@ -138,10 +148,12 @@ impl Aplicacao {
                 servicos: p.servicos,
                 descargas: p.descargas,
                 fila: RwLock::new(Some(fila)),
+                estudo,
                 proprias,
                 vigia,
                 videos: Mutex::default(),
                 proximo_video: AtomicU64::new(1),
+                largados: Mutex::default(),
                 recuperada: AtomicBool::new(false),
                 pagina_pronta: AtomicBool::new(false),
                 fecho_por_ver: Mutex::default(),
@@ -179,6 +191,11 @@ impl Aplicacao {
             return Fecho::Fechar;
         }
         let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.por_guardar))));
+        // Uma resposta já paga que se perdia passa à frente de uma aula que continua quando se voltar a abrir.
+        let motivo = match (motivo, self.estudo.motivo_para_nao_fechar()) {
+            (Some("aProcessar") | None, Some(m @ "respostaPorGuardar")) | (None, Some(m)) => Some(m),
+            (m, _) => m,
+        };
         // A página grava primeiro o que falta e só depois responde, ou pergunta.
         let motivo = motivo.or(self.a_editar.load(SeqCst).then_some("aEditar"));
         let Some(motivo) = motivo else { return Fecho::Fechar };
@@ -208,9 +225,11 @@ impl Aplicacao {
     /// Ao sair: larga a fila, que guarda o trabalho a meio e para o motor e o Claude (até 5 s). É a primeira coisa: nada
     /// que possa ficar preso (a vigia numa pasta de rede, um download) se põe à frente dela.
     pub fn terminar(&self) {
+        self.estudo.parar();
         let fila = self.fila.write().unwrap_or_else(PoisonError::into_inner).take();
         // Fora do trinco: quem avisa pode estar à espera dele.
         drop(fila);
+        self.estudo.esperar();
         self.descargas.cancelar();
     }
 
@@ -409,7 +428,15 @@ impl Aplicacao {
             guardados.insert(id.clone(), c);
             VideoOferecidoDto { id, nome, data }
         });
-        VideosDto { videos: videos.collect(), ignorados }
+        VideosDto { videos: videos.collect(), ignorados, materiais: None }
+    }
+
+    /// O que se largou na janela: os vídeos são para importar, e o resto pode juntar-se à aula aberta.
+    pub fn largar_ficheiros(&self, caminhos: Vec<PathBuf>) -> VideosDto {
+        let resto: Vec<PathBuf> = caminhos.iter().filter(|c| !e_video(c)).cloned().collect();
+        let id = (!resto.is_empty()).then(|| format!("l{}", self.proximo_video.fetch_add(1, SeqCst)));
+        *trancar(&self.largados) = id.clone().map(|id| (id, resto));
+        VideosDto { materiais: id, ..self.oferecer_videos(caminhos) }
     }
 
     pub fn importar_video(&self, p: PedidoImportar) -> R<ImportadaDto> {
@@ -595,6 +622,124 @@ impl Aplicacao {
         self.a_correr().iter().any(da_aula)
     }
 
+    // MARK: O painel Estudo e os materiais
+
+    pub fn estudo(&self, aula: &str) -> R<EstudoDto> {
+        let p = self.validar_aula(&self.biblioteca()?, aula)?;
+        fn partir<T: Default>(r: Result<T, ErroDisco>) -> (T, Option<String>) {
+            match r {
+                Ok(v) => (v, None),
+                Err(e) => (T::default(), Some(e.to_string())),
+            }
+        }
+        let (perguntas, perguntas_por_ler) = partir(insistir(|| ler_perguntas(&p)));
+        let (exercicios, exercicios_por_ler) = partir(ler_exercicios(&p));
+        let (lista, materiais_por_ler) = partir(materiais::lista(&p));
+        Ok(EstudoDto {
+            perguntas: perguntas.into_iter().map(PerguntaDto::de).collect(),
+            perguntas_por_ler,
+            exercicios,
+            exercicios_por_ler,
+            materiais: lista.into_iter().map(MaterialDto::de).collect(),
+            materiais_por_ler,
+        })
+    }
+
+    pub fn estudo_pedidos(&self, aula: &str) -> Vec<PedidoEstudoDto> {
+        self.estudo.pedidos(&chave_do_caminho(Path::new(aula))).into_iter().map(PedidoEstudoDto::de).collect()
+    }
+
+    /// Sem sessão, ou com o Claude em pausa, o pedido só ia falhar: diz-se antes de o mandar.
+    fn confirmar_claude(&self) -> R<()> {
+        self.carregar_definicoes()?;
+        let d = self.definicoes.atuais();
+        let c = self.preparar_claude(&d.caminho_claude, d.pela_api(), false);
+        if !c.pronto {
+            let falta = if c.instalado { "O Claude Code não tem sessão iniciada." } else { "Falta instalar o Claude Code." };
+            return Err(ErroUi::novo("semClaude", c.erro.unwrap_or_else(|| format!("{falta} Vê como em \"Preparar o Recap\"."))));
+        }
+        self.com_fila(|f| f.pausa())?.map_or(Ok(()), |m| Err(ErroUi::novo("pausa", m)))
+    }
+
+    fn comecar_estudo(&self, aula: &str, tipo: Tipo, pergunta: Option<String>, citacao: Option<Citacao>) -> R<()> {
+        let p = self.validar_aula(&self.biblioteca()?, aula)?;
+        self.confirmar_claude()?;
+        self.estudo.comecar(&chave_do_caminho(&p), p, tipo, pergunta, citacao).map_err(|r| recusado(r, tipo))
+    }
+
+    pub fn perguntar(&self, p: PedidoPergunta) -> R<()> {
+        let citacao = p.citacao.map(|c| cortar(&c.para_o_nucleo(), LIMITE_TRECHO));
+        let pergunta = pergunta_a_fazer(&p.pergunta, citacao.as_ref()).ok_or_else(|| ErroUi::novo("pergunta", "Falta a pergunta."))?;
+        self.comecar_estudo(&p.aula, Tipo::Pergunta, Some(pergunta), citacao)
+    }
+
+    pub fn gerar_exercicios(&self, aula: &str) -> R<()> {
+        self.comecar_estudo(aula, Tipo::Exercicios, None, None)
+    }
+
+    pub fn repetir_estudo(&self, aula: &str, tipo: &str) -> R<()> {
+        let (chave, tipo) = (chave_do_caminho(Path::new(aula)), tipo_de_pedido(tipo)?);
+        // Guardar o que já está feito não precisa do Claude.
+        if self.estudo.pedidos(&chave).iter().any(|p| p.tipo == tipo && matches!(p.fase, Fase::Falhou(_))) {
+            self.confirmar_claude()?;
+        }
+        self.estudo.repetir(&chave, tipo).map_err(|r| recusado(r, tipo))
+    }
+
+    pub fn cancelar_estudo(&self, aula: &str, tipo: &str) -> R<bool> {
+        Ok(self.estudo.cancelar(&chave_do_caminho(Path::new(aula)), tipo_de_pedido(tipo)?))
+    }
+
+    pub fn esquecer_estudo(&self, aula: &str, tipo: &str) -> R<()> {
+        self.estudo.esquecer(&chave_do_caminho(Path::new(aula)), tipo_de_pedido(tipo)?);
+        Ok(())
+    }
+
+    pub fn apagar_pergunta(&self, aula: &str, id: &str) -> R<()> {
+        let p = self.validar_aula(&self.biblioteca()?, aula)?;
+        let id = Uuid::parse_str(id).map_err(|_| ErroUi::novo("pergunta", "Esta pergunta já não está nesta aula."))?;
+        apagar_pergunta(&p, id).map_err(|e| do_disco("Não foi possível apagar a pergunta", e))?;
+        self.proprias.registar(&p.join(PERGUNTAS_JSON));
+        Ok(())
+    }
+
+    pub fn juntar_materiais(&self, aula: &str, caminhos: Vec<PathBuf>) -> R<JuntadosDto> {
+        let p = self.validar_aula(&self.biblioteca()?, aula)?;
+        let r = materiais::juntar_tudo(&caminhos, &p);
+        self.proprias.registar(&p);
+        Ok(JuntadosDto { pdfs: r.pdfs as u32, outros: r.outros as u32, total: caminhos.len() as u32, erro: r.erro.map(|e| e.to_string()) })
+    }
+
+    pub fn juntar_largados(&self, aula: &str, id: &str) -> R<JuntadosDto> {
+        let caminhos = trancar(&self.largados).take_if(|(l, _)| l == id).map(|(_, c)| c);
+        self.juntar_materiais(aula, caminhos.ok_or_else(|| ErroUi::novo("material", "Estes ficheiros já não estão à espera. Larga-os outra vez."))?)
+    }
+
+    fn material(&self, aula: &str, id: &str) -> R<(PathBuf, Material)> {
+        let p = self.validar_aula(&self.biblioteca()?, aula)?;
+        let m = materiais::achar(&p, id).map_err(|e| do_disco("Não foi possível ver os materiais desta aula", e))?;
+        Ok((p, m.ok_or_else(|| ErroUi::novo("material", "Este ficheiro já não está nesta aula."))?))
+    }
+
+    /// No programa do sistema, só o que não se corre: numa pasta partilhada, um "material" pode ser um programa.
+    pub fn abrir_material(&self, aula: &str, id: &str) -> R<()> {
+        let (_, m) = self.material(aula, id)?;
+        let extensao = m.caminho.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let como_texto = match anexos::tipo(&m.id) {
+            None => return Err(ErroUi::novo("material", format!("O Recap não abre ficheiros deste tipo (\"{}\"). Abre a pasta da aula para o veres.", m.nome))),
+            Some(anexos::Tipo::Texto) => !["txt", "csv", "tsv"].contains(&extensao.as_str()),
+            Some(_) => false,
+        };
+        self.sistema.abrir_ficheiro(&m.caminho, como_texto).map_err(|e| ErroUi::novo("material", format!("Não foi possível abrir \"{}\": {e}.", m.nome)))
+    }
+
+    pub fn remover_material(&self, aula: &str, id: &str) -> R<()> {
+        let (p, _) = self.material(aula, id)?;
+        materiais::remover(&p, id, &|c| self.sistema.para_o_lixo(c)).map_err(|e| ErroUi::novo("material", e.to_string()))?;
+        self.proprias.registar(&p);
+        Ok(())
+    }
+
     // MARK: Preparar o Recap
 
     /// O que falta para transcrever e gerar. Com `verificar`, corre também o `claude --version` (até 10 s) e, se estiver
@@ -669,6 +814,24 @@ impl Aplicacao {
 
     pub fn modelo_cancelar(&self) {
         self.descargas.cancelar();
+    }
+}
+
+fn tipo_de_pedido(tipo: &str) -> R<Tipo> {
+    match tipo {
+        "pergunta" => Ok(Tipo::Pergunta),
+        "exercicios" => Ok(Tipo::Exercicios),
+        _ => Err(ErroUi::novo("inesperado", "Pedido desconhecido.")),
+    }
+}
+
+fn recusado(r: Recusa, tipo: Tipo) -> ErroUi {
+    match (r, tipo) {
+        (Recusa::AFechar, _) => ErroUi::novo("fechar", "O Recap está a fechar."),
+        (Recusa::Ocupado, Tipo::Pergunta) => ErroUi::novo("ocupado", "O Claude ainda está a responder à pergunta anterior."),
+        (Recusa::Ocupado, Tipo::Exercicios) => ErroUi::novo("ocupado", "Os exercícios desta aula já estão a ser feitos."),
+        (Recusa::PorGuardar, Tipo::Pergunta) => ErroUi::novo("porGuardar", "A resposta anterior ainda não ficou guardada. Guarda-a, ou deita-a fora, antes de perguntares outra coisa."),
+        (Recusa::PorGuardar, Tipo::Exercicios) => ErroUi::novo("porGuardar", "Os exercícios anteriores ainda não ficaram guardados. Guarda-os, ou deita-os fora, antes de pedires outros."),
     }
 }
 

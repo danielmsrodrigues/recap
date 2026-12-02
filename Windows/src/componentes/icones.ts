@@ -36,6 +36,12 @@ const TRACOS = {
   formula: "M9.8 3.2C8.6 2.6 7.7 3 7.4 4.6L6.2 11c-.3 1.7-1.2 2.2-2.4 1.6M5 6.5h4.5M9.5 9.3l3.3 3.7M12.8 9.3 9.5 13",
   desfazer: "M5.5 2.8 2.8 5.5l2.7 2.7M3 5.5h6a3.7 3.7 0 0 1 0 7.4H6.5",
   refazer: "m10.5 2.8 2.7 2.7-2.7 2.7M13 5.5H7a3.7 3.7 0 0 0 0 7.4h2.5",
+  balao: "M2.5 3h11v8H7.8L4.5 13.8V11h-2zM5.3 6h5.4M5.3 8.3h3.4",
+  enviar: "M8 13V3.5M4 7.2l4-4 4 4",
+  parar: "M4.5 4.5h7v7h-7z",
+  lixo: "M3 4.5h10M6.3 4.5V2.8h3.4v1.7M4.3 4.5l.6 8.7h6.2l.6-8.7M6.8 7v3.8M9.2 7v3.8",
+  imagem: "M2.5 3h11v10h-11zM2.5 11l3.3-3.3 2.6 2.6 1.6-1.6 3.5 3.3M10.5 5.7v.01",
+  tabela: "M2.5 3h11v10h-11zM2.5 6.3h11M2.5 9.6h11M6.5 3v10",
 } as const;
 
 export type NomeIcone = keyof typeof TRACOS;

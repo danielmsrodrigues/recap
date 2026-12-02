@@ -24,6 +24,10 @@ pub trait Sistema: Send + Sync {
     fn mostrar_pasta(&self, pasta: &Path) -> Result<(), String>;
     /// Abre um endereço http(s), já confirmado, no browser.
     fn abrir_ligacao(&self, url: &str) -> Result<(), String>;
+    /// Abre um ficheiro no programa dele ou, com `como_texto`, no Bloco de Notas.
+    fn abrir_ficheiro(&self, ficheiro: &Path, como_texto: bool) -> Result<(), String>;
+    /// Manda um ficheiro ou uma pasta para a Reciclagem. Se não der, não se apaga nada.
+    fn para_o_lixo(&self, caminho: &Path) -> Result<(), String>;
 }
 
 pub struct SistemaReal;
@@ -61,5 +65,13 @@ impl Sistema for SistemaReal {
 
     fn abrir_ligacao(&self, url: &str) -> Result<(), String> {
         crate::plataforma::abrir_ligacao(url)
+    }
+
+    fn abrir_ficheiro(&self, ficheiro: &Path, como_texto: bool) -> Result<(), String> {
+        crate::plataforma::abrir_ficheiro(ficheiro, como_texto)
+    }
+
+    fn para_o_lixo(&self, caminho: &Path) -> Result<(), String> {
+        crate::plataforma::para_o_lixo(caminho)
     }
 }

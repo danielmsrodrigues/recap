@@ -107,7 +107,7 @@ ul, ol {
   list-style: none;
 }
 
-button, input {
+button, input, textarea {
   font: inherit;
   color: inherit;
 }
@@ -1007,6 +1007,137 @@ time {
 .transcricao .quem { font-size: 12px; font-weight: 600; color: var(--texto-2); }
 .transcricao .alvo { background: color-mix(in srgb, var(--acento) 14%, transparent); box-shadow: inset 3px 0 0 var(--acento); }
 
+/* O botão junto ao texto selecionado, como o da página dos apontamentos. */
+.transcricao .perguntar {
+  position: fixed;
+  z-index: 4;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 14px;
+  box-shadow: var(--sombra);
+}
+
+/* Materiais */
+
+.materiais .cabeca { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
+.materiais .cabeca .nota { flex: 1 1 220px; }
+.materiais ul { border: 1px solid var(--traco); border-radius: 8px; }
+.materiais li { display: flex; align-items: center; gap: 4px; padding: 4px; }
+.materiais li + li { border-top: 1px solid var(--traco); }
+
+.materiais .abrir {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 12px;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+
+.materiais .abrir:hover:enabled { background: var(--subtil); }
+.materiais .abrir:disabled { color: var(--texto-2); }
+.materiais .abrir .icone { grid-row: 1 / span 2; color: var(--texto-2); }
+.materiais .nome { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.materiais .abrir small { grid-column: 2; }
+.materiais li .so-icone { color: var(--texto-2); }
+
+/* ---------------------------------------------------------------- O painel Estudo */
+
+/* Ao lado da aula só quando ela fica com 400 px ou mais; as outras colunas encolhem para lhe dar lugar. Abaixo disso fica por cima
+   (o mesmo número em src/estudo.ts; `tests/estilo.test.ts` faz as contas). */
+@media (min-width: 1200px) {
+  .janela.com-estudo { grid-template-columns: clamp(208px, 14vw, 256px) clamp(252px, 17vw, 328px) minmax(0, 1fr) clamp(320px, 27vw, 440px); }
+}
+
+.estudo {
+  --lado: 16px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--traco);
+  background: var(--papel);
+}
+
+/* Fora de vista continua com tamanho, para a página não perder o sítio onde se estava a ler. */
+.estudo.fora { position: fixed; inset: 0 0 0 auto; width: 360px; visibility: hidden; pointer-events: none; }
+
+@media (max-width: 1199px) {
+  .estudo { position: fixed; z-index: 5; inset: 0 0 0 auto; width: min(400px, calc(100vw - 48px)); box-shadow: var(--sombra); }
+  .estudo:not(.fora) { animation: entrar 0.16s ease-out; }
+}
+
+@keyframes entrar {
+  from { opacity: 0; translate: 16px 0; }
+}
+
+.estudo > header { display: flex; align-items: center; padding-inline-end: 8px; border-bottom: 1px solid var(--traco); }
+.estudo > header .separadores { flex: 1; min-width: 0; border: 0; }
+.estudo .conteudo { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.estudo .pagina { flex: 1 1 0; min-height: 72px; }
+.estudo .pagina iframe { display: block; width: 100%; height: 100%; border: 0; }
+.estudo .pagina.fora { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.sem-conversa { flex: 1 1 0; min-height: 72px; overflow: auto; }
+.sem-conversa .vazio { padding: 40px 24px 16px; }
+
+.sugestoes { display: grid; gap: 8px; padding: 0 16px 16px; }
+.sugestoes button { width: 100%; padding: 8px 12px; border: 1px solid var(--traco); border-radius: 8px; background: var(--coluna); }
+.sugestoes button:hover:enabled { background: var(--subtil-forte); }
+.sugestoes button:disabled { color: var(--texto-2); }
+
+.barra-dos-exercicios { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--traco); background: var(--coluna); }
+.barra-dos-exercicios .nota { flex: 1 1 160px; }
+
+.problema { display: grid; flex: 0 1 auto; gap: 8px; min-height: 48px; max-height: 45%; overflow: auto; padding: 10px 16px; border-top: 1px solid var(--traco); background: var(--atencao-fundo); color: var(--texto); }
+.problema.mal { background: var(--mal-fundo); }
+.problema p { display: flex; gap: 8px; overflow-wrap: anywhere; user-select: text; }
+.problema p span { min-width: 0; }
+.problema .icone { margin-top: 2px; color: var(--atencao); }
+.problema.mal p .icone { color: var(--mal); }
+.problema .acoes { justify-content: flex-end; }
+
+.trecho { display: flex; flex: none; gap: 8px; padding: 8px 8px 0 16px; border-top: 1px solid var(--traco); }
+.trecho > div { flex: 1; min-width: 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--acento); }
+.trecho p { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+
+.campo-da-pergunta {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 4px;
+  margin: 12px;
+  padding: 3px;
+  border: 1px solid var(--traco-forte);
+  border-radius: 8px;
+  background: var(--peca);
+}
+
+.campo-da-pergunta:focus-within { border-color: var(--acento); background: var(--papel); box-shadow: 0 0 0 1px var(--acento); }
+
+.campo-da-pergunta textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 172px;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  resize: none;
+  user-select: text;
+  field-sizing: content;
+}
+
+.campo-da-pergunta textarea::placeholder { color: var(--texto-2); opacity: 1; }
+.campo-da-pergunta textarea:focus-visible { outline: none; }
+.campo-da-pergunta .enviar:enabled { background: var(--acento); color: var(--sobre-acento); }
+.campo-da-pergunta .enviar:enabled:hover { background: color-mix(in srgb, var(--acento) 90%, var(--papel)); }
+.campo-da-pergunta .enviar:disabled { background: none; border-color: transparent; }
+
+.botao.ligado { background: var(--subtil-forte); }
+
 /* ---------------------------------------------------------------- Folhas e avisos por cima */
 
 .fundo {
@@ -1198,7 +1329,7 @@ time {
 /* Alto contraste do Windows: as cores de fundo desaparecem, por isso o escolhido leva contorno. */
 @media (forced-colors: active) {
   .linha[aria-current], .aula[aria-selected="true"], .opcao.ativa, .transcricao .alvo,
-  .separadores [aria-selected="true"], .edicao [aria-pressed="true"], .opcoes [aria-checked="true"], .interruptor[aria-checked="true"] .calha { outline: 2px solid Highlight; outline-offset: -2px; }
+  .separadores [aria-selected="true"], .botao.ligado, .edicao [aria-pressed="true"], .opcoes [aria-checked="true"], .interruptor[aria-checked="true"] .calha { outline: 2px solid Highlight; outline-offset: -2px; }
   .progresso { border: 1px solid CanvasText; height: 6px; }
   .progresso span { background: Highlight; }
   .cor, .sigla { forced-color-adjust: none; }

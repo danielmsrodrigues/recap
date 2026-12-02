@@ -147,6 +147,75 @@ pub async fn fila_esquecer_avisos(app: App<'_>) -> R<()> {
     a_parte(app, |a| a.fila_esquecer_avisos()).await
 }
 
+/// O que o painel Estudo e os materiais têm na pasta da aula.
+#[tauri::command]
+pub async fn estudo(app: App<'_>, aula: String) -> R<EstudoDto> {
+    a_parte(app, move |a| a.estudo(&aula)).await
+}
+
+/// Os pedidos ao Claude desta aula, com o texto a chegar. Não vai ao disco.
+#[tauri::command]
+pub async fn estudo_pedidos(app: App<'_>, aula: String) -> R<Vec<PedidoEstudoDto>> {
+    Ok(app.estudo_pedidos(&aula))
+}
+
+#[tauri::command]
+pub async fn perguntar(app: App<'_>, pedido: PedidoPergunta) -> R<()> {
+    a_parte(app, move |a| a.perguntar(pedido)).await
+}
+
+#[tauri::command]
+pub async fn gerar_exercicios(app: App<'_>, aula: String) -> R<()> {
+    a_parte(app, move |a| a.gerar_exercicios(&aula)).await
+}
+
+/// `false` se a resposta já tinha chegado.
+#[tauri::command]
+pub async fn cancelar_estudo(app: App<'_>, aula: String, tipo: String) -> R<bool> {
+    a_parte(app, move |a| a.cancelar_estudo(&aula, &tipo)).await
+}
+
+#[tauri::command]
+pub async fn repetir_estudo(app: App<'_>, aula: String, tipo: String) -> R<()> {
+    a_parte(app, move |a| a.repetir_estudo(&aula, &tipo)).await
+}
+
+#[tauri::command]
+pub async fn esquecer_estudo(app: App<'_>, aula: String, tipo: String) -> R<()> {
+    a_parte(app, move |a| a.esquecer_estudo(&aula, &tipo)).await
+}
+
+#[tauri::command]
+pub async fn apagar_pergunta(app: App<'_>, aula: String, id: String) -> R<()> {
+    a_parte(app, move |a| a.apagar_pergunta(&aula, &id)).await
+}
+
+/// Abre a janela do sistema e junta à aula o que se escolher. `null` se a pessoa desistiu.
+#[tauri::command]
+pub async fn juntar_materiais(app: App<'_>, janela: WebviewWindow, aula: String) -> R<Option<JuntadosDto>> {
+    let dialogo = rfd::AsyncFileDialog::new().set_parent(&janela).set_title("Juntar materiais do professor");
+    let dialogo = dialogo.add_filter("Materiais", &nucleo::anexos::extensoes()).add_filter("Todos os ficheiros", &["*"]);
+    let Some(escolhidos) = dialogo.pick_files().await else { return Ok(None) };
+    let caminhos = escolhidos.iter().map(|f| f.path().to_path_buf()).collect();
+    a_parte(app, move |a| a.juntar_materiais(&aula, caminhos).map(Some)).await
+}
+
+/// Junta os ficheiros largados na janela (`VideosDto::materiais`).
+#[tauri::command]
+pub async fn juntar_largados(app: App<'_>, aula: String, id: String) -> R<JuntadosDto> {
+    a_parte(app, move |a| a.juntar_largados(&aula, &id)).await
+}
+
+#[tauri::command]
+pub async fn abrir_material(app: App<'_>, aula: String, id: String) -> R<()> {
+    a_parte(app, move |a| a.abrir_material(&aula, &id)).await
+}
+
+#[tauri::command]
+pub async fn remover_material(app: App<'_>, aula: String, id: String) -> R<()> {
+    a_parte(app, move |a| a.remover_material(&aula, &id)).await
+}
+
 #[tauri::command]
 pub async fn preparacao(app: App<'_>, verificar: bool) -> R<PreparacaoDto> {
     a_parte(app, move |a| a.preparacao(verificar)).await

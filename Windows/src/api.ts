@@ -1,19 +1,20 @@
 // Tudo o que a interface pede ao Recap: uma função por comando. Na app é o Tauri; num browser (`npm run dev`), o simulado.
 
 import type {
-  Arranque, AulaAberta, Cadeiras, Caminho, Curso, ErroUi, EstadoFila, Guardados, Importada, MotivoFecho, PedidoAula, PedidoGuardar, PedidoImportar, Preparacao,
-  Resultado, Videos,
+  Arranque, AulaAberta, Cadeiras, Caminho, Curso, ErroUi, EstadoFila, Estudo, Guardados, Importada, Juntados, MotivoFecho, PedidoAula, PedidoEstudo, PedidoGuardar,
+  PedidoImportar, PedidoPergunta, Preparacao, Resultado, TipoDePedido, Videos,
 } from "./tipos";
 
-/** O que o Recap manda sem se pedir. Os três primeiros só dizem "volta a perguntar". */
+/** O que o Recap manda sem se pedir. Os quatro primeiros só dizem "volta a perguntar". */
 export interface Eventos {
   fila: null;
   modelo: null;
   "pasta-mudou": null;
-  /** Vídeos largados na janela. */
+  estudo: null;
+  /** O que se largou na janela: vídeos e, com `materiais`, outros ficheiros. */
   videos: Videos;
-  /** Há vídeos a ser arrastados por cima da janela. */
-  arrasto: boolean;
+  /** O que está a ser arrastado por cima da janela. */
+  arrasto: "videos" | "materiais" | null;
   "fecho-pedido": MotivoFecho;
 }
 
@@ -50,6 +51,26 @@ export interface Api {
   filaRemover(id: string): Promise<void>;
   filaRetomar(): Promise<void>;
   filaEsquecerAvisos(): Promise<void>;
+
+  /** O que o painel Estudo e os materiais têm na pasta da aula. */
+  estudo(aula: Caminho): Promise<Estudo>;
+  /** Os pedidos ao Claude desta aula, com o texto a chegar. */
+  estudoPedidos(aula: Caminho): Promise<PedidoEstudo[]>;
+  perguntar(pedido: PedidoPergunta): Promise<void>;
+  gerarExercicios(aula: Caminho): Promise<void>;
+  /** `false` se a resposta já tinha chegado: essa guarda-se. */
+  cancelarEstudo(aula: Caminho, tipo: TipoDePedido): Promise<boolean>;
+  /** Um falhado pede-se outra vez; um por guardar só se volta a guardar. */
+  repetirEstudo(aula: Caminho, tipo: TipoDePedido): Promise<void>;
+  esquecerEstudo(aula: Caminho, tipo: TipoDePedido): Promise<void>;
+  apagarPergunta(aula: Caminho, id: string): Promise<void>;
+  /** Abre a janela do sistema; `null` se a pessoa desistiu. */
+  juntarMateriais(aula: Caminho): Promise<Juntados | null>;
+  /** `id`: o de `Videos.materiais`. */
+  juntarLargados(aula: Caminho, id: string): Promise<Juntados>;
+  abrirMaterial(aula: Caminho, id: string): Promise<void>;
+  /** Para a Reciclagem. */
+  removerMaterial(aula: Caminho, id: string): Promise<void>;
 
   /** Com `verificar`, corre também o Claude Code para confirmar que responde (pode levar uns segundos). */
   preparacao(verificar: boolean): Promise<Preparacao>;
@@ -96,6 +117,18 @@ async function apiTauri(): Promise<Api> {
     filaRemover: (id) => invoke("fila_remover", { id }),
     filaRetomar: () => invoke("fila_retomar"),
     filaEsquecerAvisos: () => invoke("fila_esquecer_avisos"),
+    estudo: (aula) => invoke("estudo", { aula }),
+    estudoPedidos: (aula) => invoke("estudo_pedidos", { aula }),
+    perguntar: (pedido) => invoke("perguntar", { pedido }),
+    gerarExercicios: (aula) => invoke("gerar_exercicios", { aula }),
+    cancelarEstudo: (aula, tipo) => invoke("cancelar_estudo", { aula, tipo }),
+    repetirEstudo: (aula, tipo) => invoke("repetir_estudo", { aula, tipo }),
+    esquecerEstudo: (aula, tipo) => invoke("esquecer_estudo", { aula, tipo }),
+    apagarPergunta: (aula, id) => invoke("apagar_pergunta", { aula, id }),
+    juntarMateriais: (aula) => invoke("juntar_materiais", { aula }),
+    juntarLargados: (aula, id) => invoke("juntar_largados", { aula, id }),
+    abrirMaterial: (aula, id) => invoke("abrir_material", { aula, id }),
+    removerMaterial: (aula, id) => invoke("remover_material", { aula, id }),
     preparacao: (verificar) => invoke("preparacao", { verificar }),
     modeloDescarregar: () => invoke("modelo_descarregar"),
     modeloCancelar: () => invoke("modelo_cancelar"),

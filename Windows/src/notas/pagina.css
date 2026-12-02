@@ -66,6 +66,24 @@ body.editar main:focus-visible { outline: none; }
 #editor-formula button { border-radius: 4px; border-color: color-mix(in srgb, var(--texto) 45%, transparent); }
 #editor-formula .ef-aplicar { border-color: transparent; color: var(--sobre-destaque); }
 
+/* O botão junto ao texto selecionado, com a cor e a letra da janela. */
+#perguntar-selecao { background: var(--destaque); color: var(--sobre-destaque); font-size: 14px; font-family: inherit; }
+#perguntar-selecao:hover { background: color-mix(in srgb, var(--destaque) 90%, var(--fundo)); }
+
+/* A conversa do painel Estudo: a pergunta num balão calmo, com a cor de destaque do Windows só a tingi-lo. */
+html.conversa body { font-size: 14px; }
+html.conversa main { padding: 16px 16px 24px; }
+html.conversa .pergunta { position: relative; padding: 8px 12px; background: var(--chip); color: var(--texto); border-radius: 8px 8px 2px; overflow-wrap: anywhere; }
+html.conversa .pergunta a.ts { color: var(--destaque); }
+html.conversa .pergunta .citacao { border-color: var(--destaque); color: var(--texto-suave); opacity: 1; }
+html.conversa .pergunta .origem { opacity: 1; }
+/* Um respiro entre perguntas, e o botão de apagar só quando se anda por ali. */
+html.conversa .pergunta:not(:first-child) { margin-top: 32px; }
+.pergunta .apagar { position: absolute; top: 50%; right: 100%; width: 28px; height: 28px; margin-right: 4px; border: 0; border-radius: 4px; background: none; color: var(--texto-suave); font-size: 18px; line-height: 1; opacity: 0; translate: 0 -50%; }
+.pergunta:hover .apagar, .pergunta:focus-within .apagar { opacity: 1; }
+.pergunta .apagar:hover { background: var(--fundo-bloco); color: var(--texto); }
+@media (hover: none) { .pergunta .apagar { opacity: 1; } }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

@@ -9,6 +9,7 @@
 //                  { tipo: "tecla", tecla }                  um atalho da app, com o foco lá dentro
 //                  { tipo: "ligacao", url }                  carregou-se num link http(s)
 //                  { tipo: "saiu" }                          a página perdeu o foco
+//                  { tipo: "apagar", id }                    na conversa, o botão de apagar uma pergunta
 //
 // Todas levam `recap: "notas"`.
 
@@ -54,6 +55,8 @@ export interface EventosDasNotas {
   tecla: Tecla;
   ligacao: string;
   saiu: null;
+  /** O `id` de uma pergunta. */
+  apagar: string;
   /** A página não sabe de que bloco da fonte é cada coisa: o que se gravar vem todo refeito (ver `blocos.js`). */
   semBlocos: null;
   /** Este documento já está desenhado na página; "" se ela vai abrir outra vez. */
@@ -121,8 +124,8 @@ interface Pedido {
 }
 
 export class Notas {
-  readonly endereco = enderecoDasNotas();
-  private readonly origem = this.endereco.startsWith("/") ? location.origin : /^[\w-]+:\/\/[^/]+/.exec(this.endereco)![0];
+  readonly endereco: string;
+  private readonly origem: string;
   private iframe: HTMLIFrameElement | null = null;
   private pronta = false;
   private ultimo = 0;
@@ -135,6 +138,12 @@ export class Notas {
   /** O documento que se está a editar. */
   private aEditar: string | null = null;
   private coresDoWindows: unknown = null;
+
+  /** `conversa`: a do painel Estudo, com a letra mais pequena e as perguntas em balões (ver `conversa.js`). */
+  constructor(modo?: "conversa") {
+    this.endereco = enderecoDasNotas() + (modo ? `?${modo}` : "");
+    this.origem = this.endereco.startsWith("/") ? location.origin : /^[\w-]+:\/\/[^/]+/.exec(this.endereco)![0];
+  }
 
   /** Liga-se à iframe acabada de criar, antes de ela carregar. */
   ligar(iframe: HTMLIFrameElement): void {
@@ -327,6 +336,7 @@ export class Notas {
     if (m.recap !== "notas") return;
     if (m.tipo === "pronta") return this.comecou();
     if (m.tipo === "saiu") return this.avisar("saiu", null);
+    if (m.tipo === "apagar") return void (texto(m.id, 100) && this.avisar("apagar", m.id));
     if (m.tipo === "resposta") {
       const p = this.pedidos.get(m.id as number);
       if (!p) return;

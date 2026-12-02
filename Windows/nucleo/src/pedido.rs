@@ -2,6 +2,7 @@
 //! as capturas dos slides, a transcrição e o pedido final (`NotesGenerator.conteudo` e `.materiais`, e a parte de
 //! `ContextoAula` que carrega a aula do disco). O texto do pedido é o do Mac, letra por letra (`pedido_textos`).
 
+use crate::anexos;
 use crate::base64::codificar;
 use crate::biblioteca::{Aula, Cadeira};
 use crate::claude::Bloco;
@@ -105,11 +106,20 @@ impl ContextoAula {
     ///
     /// O que existe e não se consegue ler não se perde em silêncio: fica de fora e vai para `avisos`.
     pub fn carregar(aula: &Aula, cadeira: &Cadeira, transcricao: Transcricao, paginas: &dyn PaginasPdf) -> ContextoAula {
+        Self::carregar_com_anexos(aula, cadeira, transcricao, paginas, &[])
+    }
+
+    /// O mesmo para uma pergunta, com os ficheiros que voltam das anteriores (os de `estudo::anexos_anteriores`): as capturas dos
+    /// slides encolhem para lhes dar espaço.
+    pub fn carregar_com_anexos(aula: &Aula, cadeira: &Cadeira, transcricao: Transcricao, paginas: &dyn PaginasPdf, anteriores: &[String]) -> ContextoAula {
         let mut avisos: Vec<String> = Vec::new();
 
         let (materiais_professor, mut dos_materiais) = materiais::blocos_com_avisos(&aula.pasta);
         avisos.append(&mut dos_materiais);
-        let reservado = materiais::tamanho(&aula.pasta).unwrap_or(0) as i64;
+        let dos_anexos: u64 = anteriores.iter().map(|n| anexos::tamanho(n, &aula.pasta, anexos::PASTA)).sum();
+        let reservado = (materiais::tamanho(&aula.pasta).unwrap_or(0) + dos_anexos) as i64;
+        let (anexos_anteriores, mut deles) = anexos::blocos_com_avisos(anteriores, &aula.pasta, anexos::PASTA, anexos::MAXIMO_CARACTERES);
+        avisos.append(&mut deles);
 
         let nomes = aula.meta.nomes_pdfs.clone().unwrap_or_default();
         let mut pdfs: Vec<PdfComDados> = Vec::new();
@@ -168,6 +178,7 @@ impl ContextoAula {
         contexto.slides = slides;
         contexto.pdfs_professor = pdfs;
         contexto.ficha_cadeira = ficha_cadeira;
+        contexto.anexos_anteriores = anexos_anteriores;
         contexto.materiais_professor = materiais_professor;
         contexto.nao_percebi = aula.meta.nao_percebi.clone().unwrap_or_default();
         contexto.avisos = avisos;
@@ -188,7 +199,7 @@ fn ler_capturas(aula: &Path) -> (Vec<(Slide, Vec<u8>)>, Vec<String>) {
     };
     let mut lidas = Vec::new();
     for slide in lista {
-        let caminho = crate::anexos::nome_seguro(&slide.ficheiro).map(|n| aula.join(PASTA_SLIDES).join(n));
+        let caminho = anexos::nome_seguro(&slide.ficheiro).map(|n| aula.join(PASTA_SLIDES).join(n));
         let dados = match caminho {
             Some(c) => fs::read(caminho_fs(&c)).map_err(|e| e.to_string()),
             None => Err("o nome não é o de um ficheiro desta pasta".to_string()),

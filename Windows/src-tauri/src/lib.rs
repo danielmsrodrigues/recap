@@ -5,6 +5,7 @@ pub mod definicoes;
 pub mod descargas;
 pub mod dto;
 pub mod esquema;
+pub mod estudo;
 pub mod plataforma;
 pub mod servicos;
 pub mod sistema;
@@ -61,6 +62,7 @@ fn criar_aplicacao(app: &AppHandle) -> tauri::Result<Arc<Aplicacao>> {
                 Aviso::Fila => "fila",
                 Aviso::Modelo => "modelo",
                 Aviso::PastaMudou => "pasta-mudou",
+                Aviso::Estudo => "estudo",
             };
             // Sem página a ouvir não há a quem dizer.
             let _ = janela.emit(evento, ());
@@ -68,21 +70,23 @@ fn criar_aplicacao(app: &AppHandle) -> tauri::Result<Arc<Aplicacao>> {
     }))
 }
 
-/// Ficheiros arrastados para a janela. Os caminhos ficam deste lado: a página recebe os vídeos já com `id`.
+/// Ficheiros arrastados para a janela. Os caminhos ficam deste lado: a página recebe os vídeos, e o resto, já com `id`.
 fn arrastar(app: &AppHandle, evento: &DragDropEvent) {
     match evento {
         DragDropEvent::Enter { paths, .. } => {
             let e_video = |p: &PathBuf| p.extension().is_some_and(|e| EXTENSOES.contains(&e.to_string_lossy().to_lowercase().as_str()));
-            let _ = app.emit("arrasto", paths.iter().any(e_video));
+            let e_material = |p: &PathBuf| nucleo::anexos::tipo(&p.to_string_lossy()).is_some();
+            let o_que = if paths.iter().any(e_video) { Some("videos") } else { paths.iter().any(e_material).then_some("materiais") };
+            let _ = app.emit("arrasto", o_que);
         }
-        DragDropEvent::Leave => drop(app.emit("arrasto", false)),
+        DragDropEvent::Leave => drop(app.emit("arrasto", None::<&str>)),
         DragDropEvent::Drop { paths, .. } => {
-            let _ = app.emit("arrasto", false);
+            let _ = app.emit("arrasto", None::<&str>);
             let (app, paths) = (app.clone(), paths.clone());
             // Ver as datas dos ficheiros pode demorar (um disco de rede).
             async_runtime::spawn_blocking(move || {
                 let Some(a) = app.try_state::<Arc<Aplicacao>>() else { return };
-                let _ = app.emit("videos", a.oferecer_videos(paths));
+                let _ = app.emit("videos", a.largar_ficheiros(paths));
             });
         }
         _ => {}
@@ -155,6 +159,18 @@ pub fn run() {
             comandos::fila_remover,
             comandos::fila_retomar,
             comandos::fila_esquecer_avisos,
+            comandos::estudo,
+            comandos::estudo_pedidos,
+            comandos::perguntar,
+            comandos::gerar_exercicios,
+            comandos::cancelar_estudo,
+            comandos::repetir_estudo,
+            comandos::esquecer_estudo,
+            comandos::apagar_pergunta,
+            comandos::juntar_materiais,
+            comandos::juntar_largados,
+            comandos::abrir_material,
+            comandos::remover_material,
             comandos::preparacao,
             comandos::modelo_descarregar,
             comandos::modelo_cancelar,

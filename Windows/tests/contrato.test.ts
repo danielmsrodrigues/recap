@@ -34,7 +34,8 @@ describe("o contrato com o Rust", () => {
     ["CadeiraDto", "Cadeira"], ["AulaPorLerDto", "AulaPorLer"], ["AulaDto", "Aula"], ["AulaAbertaDto", "AulaAberta"],
     ["ApontamentosDto", "Apontamentos"], ["PedidoGuardar", "PedidoGuardar"], ["GuardadosDto", "Guardados"], ["TranscricaoDto", "Transcricao"], ["SegmentoDto", "Segmento"], ["VideosDto", "Videos"], ["VideoOferecidoDto", "VideoOferecido"],
     ["PedidoImportar", "PedidoImportar"], ["PedidoAula", "PedidoAula"], ["ImportadaDto", "Importada"], ["ResultadoDto", "Resultado"],
-    ["EstadoFilaDto", "EstadoFila"], ["JobDto", "Job"], ["EtapaDto", "Etapa"], ["PreparacaoDto", "Preparacao"],
+    ["EstadoFilaDto", "EstadoFila"], ["EstudoDto", "Estudo"], ["PerguntaDto", "Pergunta"], ["CitacaoDto", "Citacao"], ["MaterialDto", "Material"],
+    ["PedidoPergunta", "PedidoPergunta"], ["PedidoEstudoDto", "PedidoEstudo"], ["JuntadosDto", "Juntados"], ["JobDto", "Job"], ["EtapaDto", "Etapa"], ["PreparacaoDto", "Preparacao"],
   ])("%s e %s têm os mesmos campos", (rust, ts) => {
     expect(camposRust(rust).length).toBeGreaterThan(0);
     expect(campos(ts)).toEqual(camposRust(rust));

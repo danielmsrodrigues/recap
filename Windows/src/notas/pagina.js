@@ -41,9 +41,11 @@
     };
   }
   fixa("webkit", Object.freeze({ messageHandlers: Object.freeze(messageHandlers) }));
-  // O botão "Perguntar" é do painel Estudo, que ainda não existe. Sem isto, um elemento dos apontamentos com este `id`
-  // valia por um "sim".
-  window.podePerguntar = false;
+  // A mesma página serve os apontamentos e, no painel Estudo, a conversa e os exercícios (ver `conversa.js`). O botão "Perguntar"
+  // sobre o que se seleciona é só dos apontamentos. Diz-se sempre: um elemento com este `id` valia por um "sim".
+  const conversa = location.search === "?conversa";
+  if (conversa) document.documentElement.classList.add("conversa");
+  window.podePerguntar = !conversa;
 
   window.addEventListener("message", (ev) => {
     if (ev.source !== app || !ORIGENS.includes(ev.origin)) return;
@@ -75,7 +77,9 @@
   const PEDIDOS = {
     /** `outro`: que documento é este. O mesmo, com outro texto, fica no sítio onde se estava a ler. */
     mostrar(md, base, emStreaming, outro) {
-      const novo = outro !== documento || (emStreaming && !aChegar);
+      const temPerguntas = () => conversa && !!raiz().querySelector(".pergunta");
+      // Uma pergunta nova junta-se à conversa que já lá está.
+      const novo = outro !== documento || (emStreaming && !aChegar && !temPerguntas());
       const lugar = novo || emStreaming ? null : guardarLugar();
       // Uma edição é de um documento: outro nunca fica aberto à escrita, sem ninguém que o grave.
       if (outro !== documento && aEditar()) definirEdicao(false);
@@ -83,7 +87,9 @@
       documento = outro;
       aChegar = emStreaming;
       blocosDasNotas.mostrar(md, emStreaming, endereco(base));
-      if (novo && !emStreaming) window.scrollTo(0, 0);
+      // Uma conversa abre-se no fim.
+      if (novo && temPerguntas()) window.scrollTo(0, document.body.scrollHeight);
+      else if (novo && !emStreaming) window.scrollTo(0, 0);
       if (lugar) voltarAoLugar(lugar);
     },
     /**
@@ -232,6 +238,10 @@
     if (!aEditar() && e.button !== 2 && /^https?:\/\//i.test(url)) mandar({ tipo: "ligacao", url });
   }
   window.addEventListener("click", noLink, true);
+  window.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button[data-apagar]");
+    if (b) mandar({ tipo: "apagar", id: b.dataset.apagar });
+  });
   window.addEventListener("auxclick", noLink, true);
   window.addEventListener("submit", (e) => e.preventDefault(), true);
   for (const ev of ["dragover", "drop"]) {

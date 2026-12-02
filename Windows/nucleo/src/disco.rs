@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 use unicode_normalization::UnicodeNormalization;
 
@@ -465,10 +466,21 @@ pub fn ler_perguntas(pasta: &Path) -> Result<Vec<PerguntaAula>, ErroDisco> {
     }
 }
 
-/// Junta uma resposta às anteriores. Se o ficheiro existe mas não se lê (a chegar da nuvem, estragado),
-/// devolve o erro sem lhe tocar, em vez de o substituir só pela resposta nova.
+/// Quem lê o `perguntas.json` ou os exercícios para os voltar a gravar tem de ter isto na mão: duas respostas acabadas ao mesmo
+/// tempo, e a segunda apagava a primeira.
+pub(crate) fn trinco_do_estudo() -> MutexGuard<'static, ()> {
+    static TRINCO: Mutex<()> = Mutex::new(());
+    TRINCO.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Junta uma resposta às anteriores (uma que já lá esteja não se repete). Se o ficheiro existe mas não se lê (a chegar da nuvem,
+/// estragado), devolve o erro sem lhe tocar, em vez de o substituir só pela resposta nova.
 pub fn juntar_pergunta(pasta: &Path, nova: PerguntaAula) -> Result<(), ErroDisco> {
-    let mut perguntas = ler_perguntas(pasta)?;
+    let _trinco = trinco_do_estudo();
+    let mut perguntas = insistir(|| ler_perguntas(pasta))?;
+    if perguntas.iter().any(|p| p.id == nova.id) {
+        return Ok(());
+    }
     perguntas.push(nova);
     gravar(&pasta.join(PERGUNTAS_JSON), &Documento::novo(perguntas))
 }

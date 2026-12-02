@@ -4,14 +4,18 @@
 //! (que o núcleo liga para a app toda) um número dentro de um `flatten`, ou de um enum com etiqueta, deixa de se ler: aqui
 //! não há nem um nem outro. `tests/ipc.rs` vê os números a passar.
 
+use crate::estudo::{Fase as FaseDoPedido, Pedido, Tipo as TipoDePedido};
 use crate::sistema::Cores;
 use chrono::{DateTime, SecondsFormat, Utc};
+use nucleo::anexos::{self, Tipo};
 use nucleo::biblioteca::{chave_do_caminho, Aula, Cadeira, Curso, OrganizacaoCurso, Preferencias};
+use nucleo::estudo::Citacao;
 use nucleo::fila::{EstadoJob, Etapa, Fase, JobVista};
+use nucleo::materiais::Material;
 use nucleo::pesquisa::Origem;
 use nucleo::titulo;
 use nucleo::transcricao::IdiomaAula;
-use nucleo::Transcricao;
+use nucleo::{PerguntaAula, Transcricao};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -320,6 +324,133 @@ impl TranscricaoDto {
 }
 
 // ---------------------------------------------------------------------------
+// O painel Estudo e os materiais
+// ---------------------------------------------------------------------------
+
+/// O que há na pasta da aula.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstudoDto {
+    pub perguntas: Vec<PerguntaDto>,
+    /// Há perguntas, mas não se leem: não é o mesmo que não haver.
+    pub perguntas_por_ler: Option<String>,
+    pub exercicios: Option<String>,
+    pub exercicios_por_ler: Option<String>,
+    pub materiais: Vec<MaterialDto>,
+    pub materiais_por_ler: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerguntaDto {
+    pub id: String,
+    pub pergunta: String,
+    pub resposta: String,
+    pub citacao: Option<CitacaoDto>,
+    /// Os nomes dos ficheiros que se lhe juntaram no Mac.
+    pub anexos: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CitacaoDto {
+    pub texto: String,
+    /// "apontamentos" ou "transcricao".
+    pub origem: String,
+    /// Segundos (só na transcrição).
+    pub inicio: Option<f64>,
+}
+
+impl CitacaoDto {
+    fn de(c: Citacao) -> CitacaoDto {
+        CitacaoDto { texto: c.texto, origem: c.origem, inicio: c.inicio }
+    }
+
+    pub fn para_o_nucleo(self) -> Citacao {
+        Citacao { texto: self.texto, origem: self.origem, inicio: self.inicio, extra: Default::default() }
+    }
+}
+
+impl PerguntaDto {
+    pub fn de(p: PerguntaAula) -> PerguntaDto {
+        PerguntaDto { id: p.id.to_string(), pergunta: p.pergunta, resposta: p.resposta, citacao: p.citacao.map(CitacaoDto::de), anexos: p.anexos.unwrap_or_default() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaterialDto {
+    pub id: String,
+    pub nome: String,
+    pub bytes: f64,
+    /// "pdf" (os slides do professor), "imagem", "folha", "documento", "apresentacao", "texto" ou "outro" (não se lê nem se abre).
+    pub tipo: String,
+}
+
+impl MaterialDto {
+    pub fn de(m: Material) -> MaterialDto {
+        let tipo = match anexos::tipo(&m.id) {
+            Some(Tipo::Pdf) => "pdf",
+            Some(Tipo::Imagem) => "imagem",
+            Some(Tipo::Folha) => "folha",
+            Some(Tipo::Documento) => "documento",
+            Some(Tipo::Apresentacao) => "apresentacao",
+            Some(Tipo::Texto) => "texto",
+            None => "outro",
+        };
+        MaterialDto { id: m.id, nome: m.nome, bytes: m.bytes as f64, tipo: tipo.to_string() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PedidoPergunta {
+    pub aula: String,
+    /// O que se escreveu; vazio, com um trecho, é pedir que o explique.
+    pub pergunta: String,
+    pub citacao: Option<CitacaoDto>,
+}
+
+/// Um pedido ao Claude que corre, falhou ou está por guardar.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PedidoEstudoDto {
+    /// "pergunta" ou "exercicios".
+    pub tipo: String,
+    /// "aCorrer", "porGuardar" ou "falhou".
+    pub estado: String,
+    pub pergunta: Option<String>,
+    pub citacao: Option<CitacaoDto>,
+    /// O que já chegou.
+    pub texto: String,
+    pub erro: Option<String>,
+}
+
+impl PedidoEstudoDto {
+    pub fn de(p: Pedido) -> PedidoEstudoDto {
+        let (estado, erro) = match p.fase {
+            FaseDoPedido::ACorrer => ("aCorrer", None),
+            FaseDoPedido::PorGuardar(e) => ("porGuardar", Some(e)),
+            FaseDoPedido::Falhou(e) => ("falhou", Some(e)),
+        };
+        let tipo = if p.tipo == TipoDePedido::Pergunta { "pergunta" } else { "exercicios" };
+        PedidoEstudoDto { tipo: tipo.to_string(), estado: estado.to_string(), pergunta: p.pergunta, citacao: p.citacao.map(CitacaoDto::de), texto: p.texto, erro }
+    }
+}
+
+/// O que se juntou a uma aula. Os ficheiros que já lá estavam iguais não contam.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JuntadosDto {
+    pub pdfs: u32,
+    pub outros: u32,
+    /// Quantos se quiseram juntar.
+    pub total: u32,
+    /// Porque é que se parou; o que entrou antes fica.
+    pub erro: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
 // Importar e procurar
 // ---------------------------------------------------------------------------
 
@@ -330,6 +461,8 @@ pub struct VideosDto {
     pub videos: Vec<VideoOferecidoDto>,
     /// Quantos ficheiros não eram vídeos que se aceitem.
     pub ignorados: u32,
+    /// Os que não eram vídeos, largados na janela, para se poderem juntar à aula aberta (`juntar_largados`).
+    pub materiais: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

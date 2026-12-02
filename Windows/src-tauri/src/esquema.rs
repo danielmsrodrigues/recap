@@ -33,8 +33,8 @@ pub const CSP_DAS_NOTAS: &str = "default-src 'none'; script-src 'self'; style-sr
 const QUEM_A_MOSTRA: &str = if cfg!(debug_assertions) { "http://tauri.localhost tauri: http://localhost:1440" } else { "http://tauri.localhost" };
 
 /// Tudo o que a página tem. O resto da app (a própria janela) também está nos mesmos ficheiros embutidos e não é para aqui.
-const FICHEIROS: [&str; 13] = [
-    "notas.html", "ponte.js", "html.js", "blocos.js", "notas.css", "notes.js", "notes.css", "marked.umd.js", "katex/katex.min.js", "katex/katex.min.css", "mermaid/mermaid.min.js",
+const FICHEIROS: [&str; 14] = [
+    "notas.html", "ponte.js", "html.js", "blocos.js", "conversa.js", "notas.css", "notes.js", "notes.css", "marked.umd.js", "katex/katex.min.js", "katex/katex.min.css", "mermaid/mermaid.min.js",
     "turndown/turndown.js", "turndown/turndown-plugin-gfm.js",
 ];
 

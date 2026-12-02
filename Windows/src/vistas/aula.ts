@@ -4,12 +4,15 @@
 
 import { botao, botaoIcone, vazio } from "../componentes/comuns";
 import { icone, pilulaPdf } from "../componentes/icones";
+import { separadores } from "../componentes/separadores";
 import { dataComAno, duracao } from "../datas";
 import { h, type Filho, type No } from "../dom";
 import { ativo, type Loja, type Separador } from "../estado";
 import type { Aula, AulaAberta, Job } from "../tipos";
 import { barrasDasNotas, semNotas } from "./apontamentos";
+import { botaoDoEstudo } from "./estudo";
 import { cartaoDoTrabalho } from "./fila";
+import { materiais } from "./materiais";
 import { transcricao } from "./transcricao";
 
 export function vistaDaAula(loja: Loja, aula: Aula): No {
@@ -20,7 +23,7 @@ export function vistaDaAula(loja: Loja, aula: Aula): No {
     "article",
     { classe: ["detalhe da-aula", loja.notasAVista() && "com-notas", loja.e.edicao && "a-editar"].filter(Boolean).join(" "), chave: aula.chave, "aria-labelledby": "titulo-da-aula" },
     h("div", { classe: "topo", chave: "topo" }, cabecalho(loja, aula, aberta, job), job && cartaoDoTrabalho(loja, job)),
-    separadores(loja, atual),
+    separadores({ nome: "Conteúdo da aula", lista: SEPARADORES, atual, aoEscolher: (s) => loja.escolherSeparador(s) }),
     barrasDasNotas(loja),
     erroDaAberta && vazio("aviso", "Não foi possível abrir esta aula", h("p", {}, erroDaAberta), botao("Tentar de novo", { ao: () => void loja.atualizar() })),
     painel(loja, aula, aberta, job, atual),
@@ -41,33 +44,7 @@ export function vistaSoDoTrabalho(loja: Loja, job: Job): No {
   );
 }
 
-const SEPARADORES: { id: Separador; nome: string }[] = [{ id: "apontamentos", nome: "Apontamentos" }, { id: "transcricao", nome: "Transcrição" }];
-
-function separadores(loja: Loja, atual: Separador): No {
-  const tecla = (e: KeyboardEvent) => {
-    const i = SEPARADORES.findIndex((s) => s.id === atual);
-    const n = SEPARADORES.length;
-    const para = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
-    if (para === undefined) return;
-    e.preventDefault();
-    loja.escolherSeparador(SEPARADORES[para].id);
-    document.getElementById(`separador-${SEPARADORES[para].id}`)?.focus();
-  };
-  return h(
-    "div",
-    { classe: "separadores", role: "tablist", "aria-label": "Conteúdo da aula", chave: "separadores", ao: { keydown: tecla } },
-    SEPARADORES.map((s) =>
-      h(
-        "button",
-        {
-          type: "button", role: "tab", id: `separador-${s.id}`, "aria-selected": String(s.id === atual), "aria-controls": s.id === atual ? `painel-${s.id}` : undefined,
-          tabindex: s.id === atual ? "0" : "-1", ao: { click: () => loja.escolherSeparador(s.id) },
-        },
-        s.nome,
-      ),
-    ),
-  );
-}
+const SEPARADORES: { id: Separador; nome: string }[] = [{ id: "apontamentos", nome: "Apontamentos" }, { id: "transcricao", nome: "Transcrição" }, { id: "materiais", nome: "Materiais" }];
 
 /** O que está no separador, se não for a página dos apontamentos (que é da janela: ver `paginaDasNotas`). */
 function painel(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job | undefined, atual: Separador): Filho {
@@ -75,7 +52,7 @@ function painel(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job | un
   return h(
     "div",
     { classe: "painel", role: "tabpanel", id: `painel-${atual}`, "aria-labelledby": `separador-${atual}`, chave: `painel-${atual}`, tabindex: "0" },
-    atual === "apontamentos" ? semNotas(loja, aula, aberta, job) : transcricao(loja, aula, aberta, job),
+    atual === "apontamentos" ? semNotas(loja, aula, aberta, job) : atual === "transcricao" ? transcricao(loja, aula, aberta, job) : materiais(loja, aula),
   );
 }
 
@@ -112,6 +89,7 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
           icone: "visto", classe: aula.revista ? "revista" : "", ao: () => void loja.marcarRevista(aula, !aula.revista),
           props: { "aria-pressed": String(aula.revista), title: aula.revista ? "Revista: carregar volta a pô-la por rever" : undefined },
         }),
+      botaoDoEstudo(loja),
       botaoIcone("pasta", "Abrir pasta", () => void loja.tentar(() => loja.api.mostrarPasta(aula.pasta))),
     ),
     naoEdita && aberta?.apontamentos && h("p", { classe: "nota", id: "porque-nao-edita" }, naoEdita),

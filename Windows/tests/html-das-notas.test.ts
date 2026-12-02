@@ -195,7 +195,8 @@ describe("o HTML que se aceita volta ao ficheiro como estava", () => {
     const r = abrir(md);
     expect(r.querySelector(PERIGOSAS)).toBeNull();
     expect(p.janela.mau).toBeUndefined();
-    expect(p.janela.podePerguntar).toBe(false);
+    // O que a página disse, e não o elemento com este `id`.
+    expect(p.janela.podePerguntar).toBe(true);
     const gravado = editar(md);
     for (const t of ["Primeira linha.", "<script>window.mau = 1</script>", "<style>* { display: none }</style>", 'name="body"', "Última linha."]) expect(gravado).toContain(t);
     expect(editar(gravado)).toBe(gravado);

@@ -118,8 +118,7 @@ describe("as três colunas", () => {
     expect(texto(linhas.find((l) => l.classList.contains("aluno")))).toContain("Aluno");
     expect(botao("Gerar de novo…")).toBeTruthy();
     expect(botao("Abrir pasta")).toBeTruthy();
-    // O Estudo ainda não existe: não há painéis a fingir.
-    expect(todos('[role="tab"]').map(texto)).toEqual(["Apontamentos", "Transcrição"]);
+    expect(todos('[role="tab"]').map(texto)).toEqual(["Apontamentos", "Transcrição", "Materiais"]);
   });
 
   it("inicio_fecha_a_aula", async () => {

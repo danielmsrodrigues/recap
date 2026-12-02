@@ -11,10 +11,13 @@ use std::marker::PhantomData;
 use std::path::Path;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, ShellExecuteW, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+    FOF_SILENT, FOF_WANTNUKEWARNING,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 
@@ -82,29 +85,65 @@ pub fn cores() -> Option<Cores> {
 }
 
 pub fn mostrar_pasta(pasta: &Path) -> Result<(), String> {
-    abrir(w!("explore"), &sem_prefixo_longo(&pasta.to_string_lossy())).map_err(|c| format!("o Explorador não a abriu (código {c})"))
+    abrir(w!("explore"), &sem_prefixo_longo(&pasta.to_string_lossy()), None).map_err(|c| format!("o Explorador não a abriu (código {c})"))
 }
 
 /// Só para endereços http(s) já confirmados: o ShellExecute também corre programas.
 pub fn abrir_ligacao(url: &str) -> Result<(), String> {
-    abrir(w!("open"), url).map_err(|c| format!("o Windows não abriu o browser (código {c})"))
+    abrir(w!("open"), url, None).map_err(|c| format!("o Windows não abriu o browser (código {c})"))
 }
 
-/// O ShellExecute. O erro é o código que ele devolve.
-fn abrir(verbo: PCWSTR, o_que: &str) -> Result<(), isize> {
-    let o_que = HSTRING::from(o_que);
-    // SAFETY: os textos vivem até ao fim da chamada; o COM inicia-se e termina nesta thread, só se fomos nós a iniciá-lo.
+/// Só para tipos de ficheiro que não se correm: quem chama já o confirmou.
+pub fn abrir_ficheiro(ficheiro: &Path, como_texto: bool) -> Result<(), String> {
+    let caminho = sem_prefixo_longo(&ficheiro.to_string_lossy());
+    // Um caminho do Windows nunca tem aspas.
+    let r = if como_texto { abrir(w!("open"), "notepad.exe", Some(&format!("\"{caminho}\""))) } else { abrir(w!("open"), &caminho, None) };
+    const SEM_PROGRAMA: isize = 31;
+    r.map_err(|c| if c == SEM_PROGRAMA { "não há nenhum programa para este tipo de ficheiro".to_string() } else { format!("o Windows não o abriu (código {c})") })
+}
+
+/// Pelo `IFileOperation`. Num disco sem Reciclagem (uma pasta de rede), ou com um ficheiro que lá não cabe, é o próprio Windows
+/// que pergunta se é para apagar de vez (`FOF_WANTNUKEWARNING`): nunca se apaga sem se saber.
+pub fn para_o_lixo(caminho: &Path) -> Result<(), String> {
+    let nome = HSTRING::from(sem_prefixo_longo(&caminho.to_string_lossy()));
+    com_com(|| {
+        // SAFETY: chamadas COM com ponteiros que o crate `windows` gere, numa thread com o COM iniciado; largam-se antes de ele acabar.
+        unsafe {
+            let operacao: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            operacao.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+            let item: IShellItem = SHCreateItemFromParsingName(&nome, None)?;
+            operacao.DeleteItem(&item, None)?;
+            operacao.PerformOperations()?;
+            operacao.GetAnyOperationsAborted()
+        }
+    })
+    .map_err(|e: windows::core::Error| e.message())
+    .and_then(|parada| if parada.as_bool() { Err("a operação foi cancelada".to_string()) } else { Ok(()) })
+}
+
+/// Corre `f` com o COM iniciado nesta thread; termina-o no fim só se fomos nós a iniciá-lo.
+fn com_com<T>(f: impl FnOnce() -> T) -> T {
+    // SAFETY: cada `CoInitializeEx` que correu bem tem o seu `CoUninitialize`, na mesma thread e depois de `f`.
     unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
-        let r = ShellExecuteW(None, verbo, &o_que, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let r = f();
         if com {
             CoUninitialize();
         }
-        // O ShellExecute devolve mais de 32 quando corre bem.
-        if r.0 as isize > 32 {
-            Ok(())
-        } else {
-            Err(r.0 as isize)
-        }
+        r
+    }
+}
+
+/// O ShellExecute. O erro é o código que ele devolve.
+fn abrir(verbo: PCWSTR, o_que: &str, argumentos: Option<&str>) -> Result<(), isize> {
+    let (o_que, argumentos) = (HSTRING::from(o_que), argumentos.map(HSTRING::from));
+    let argumentos = argumentos.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr()));
+    // SAFETY: os textos vivem até ao fim da chamada.
+    let r = com_com(|| unsafe { ShellExecuteW(None, verbo, &o_que, argumentos, PCWSTR::null(), SW_SHOWNORMAL) });
+    // O ShellExecute devolve mais de 32 quando corre bem.
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(r.0 as isize)
     }
 }

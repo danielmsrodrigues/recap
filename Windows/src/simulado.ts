@@ -3,9 +3,11 @@
 
 import type { Api, Eventos } from "./api";
 import type { Loja } from "./estado";
+import { ancora } from "./notas/seccoes";
+import { estudoSimulado } from "./simulado-estudo";
 import { DERIVADAS, HTML_MAU, HTML_NO_TEXTO, SERIES, simples } from "./simulado-notas";
 import type {
-  Arranque, Aula, AulaAberta, Cadeira, Caminho, Chave, Curso, ErroUi, Etapa, Guardados, Job, PedidoAula, PedidoGuardar, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
+  Arranque, Aula, AulaAberta, Cadeira, Caminho, Chave, Curso, ErroUi, Etapa, Guardados, Job, Juntados, PedidoAula, PedidoGuardar, PedidoImportar, Pergunta, Preparacao, Resultado, Segmento, Semestre, Videos,
 } from "./tipos";
 
 export const CASOS = [
@@ -25,6 +27,13 @@ export const CASOS = [
   { id: "html-no-texto", nome: "Apontamentos com HTML que faz parte do texto: editar noutro sítio não muda nada dele" },
   { id: "por-registar", nome: "A editar, com o texto guardado e a data da edição por registar: escreve e espera" },
   { id: "html-mau", nome: "Apontamentos com HTML mau: nada pode acontecer" },
+  { id: "conversa", nome: "O painel Estudo com uma conversa: trechos, fórmulas, tabela, esquema, links e um PDF" },
+  { id: "a-responder", nome: "O painel Estudo com uma resposta a chegar" },
+  { id: "pergunta-falhada", nome: "O painel Estudo com uma pergunta que falhou" },
+  { id: "resposta-por-guardar", nome: "O painel Estudo com uma resposta feita que o disco não deixou guardar" },
+  { id: "estudo-sem-sessao", nome: "O painel Estudo sem sessão no Claude" },
+  { id: "exercicios", nome: "O painel Estudo com exercícios" },
+  { id: "materiais", nome: "Uma aula com PDFs e outros materiais" },
   { id: "falhou", nome: "Um trabalho falhado, com o vídeo em falta" },
   { id: "pausa", nome: "O Claude sem sessão, com apontamentos à espera" },
   { id: "por-gravar", nome: "Uma transcrição feita que o disco não deixou gravar" },
@@ -76,6 +85,16 @@ export interface Simulado extends Api {
   editadoEm(tema: string): string | null;
   /** A fila começa a gerar os apontamentos desta aula. */
   gerarPorFora(tema: string): void;
+  perguntasDe(tema: string): Pergunta[];
+  porPerguntas(tema: string, perguntas: { pergunta: string; resposta: string }[]): void;
+  /** Chega mais um bocado do que o Claude escreve no painel Estudo; acaba; ou falha. */
+  avancarEstudo(): void;
+  acabarEstudo(): void;
+  falharEstudo(erro: string): void;
+  /** O que a próxima vez que se juntem materiais devolve, sem juntar nada. */
+  proximosJuntados(j: Juntados): void;
+  /** Larga ficheiros na janela. */
+  largar(nomes: string[]): void;
   /** Os casos que se veem com uma aula já aberta: abre-a, e faz o que falta para o caso aparecer. */
   demonstrar(loja: Loja): Promise<void>;
 }
@@ -199,6 +218,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   let estragada = caso === "erro";
   let semPasta = caso === "sem-pasta";
   const precisaDaPasta = new Set<keyof Api>([
+    "estudo", "perguntar", "gerarExercicios", "apagarPergunta", "juntarMateriais", "juntarLargados", "abrirMaterial", "removerMaterial",
     "cursos", "cadeiras", "aula", "guardarApontamentos", "marcarRevista", "mostrarPasta", "procurar", "criarAula", "importarVideo", "localizarVideo", "gerarApontamentos", "transcrever",
   ]);
   let avisosDoRecap: string[] = [];
@@ -257,6 +277,12 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     porNotas(encontrar(tema), texto);
     emitir("pasta-mudou", null);
   };
+
+  const doEstudo = estudoSimulado(caso, {
+    mudou: () => emitir("estudo", null),
+    aula: () => encontrar("Derivadas"),
+    prefixo: () => ancora(encontrar("Limites").pasta.split("\\").at(-1)!),
+  });
 
   // MARK: A preparação
 
@@ -381,6 +407,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       preparacao.completa = false;
       break;
     case "sem-sessao":
+    case "estudo-sem-sessao":
       semClaude(true);
       preparacao.completa = false;
       break;
@@ -446,6 +473,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   };
   if (opcoes.vivo) {
     setInterval(avancar, 350);
+    setInterval(() => doEstudo.avancar(), 120);
     if (caso === "fecho") setTimeout(() => emitir("fecho-pedido", "aProcessar"), 600);
   }
 
@@ -454,16 +482,20 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   const oferecer = (ficheiros: { name: string; lastModified: number }[]): Videos => {
     const aceites = ficheiros.filter((f) => /\.(mp4|mov|m4v|mkv)$/i.test(f.name));
     const dia = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    return { videos: aceites.map((f) => ({ id: `v${proximo++}`, nome: f.name, data: dia(new Date(f.lastModified)) })), ignorados: ficheiros.length - aceites.length };
+    return { videos: aceites.map((f) => ({ id: `v${proximo++}`, nome: f.name, data: dia(new Date(f.lastModified)) })), ignorados: ficheiros.length - aceites.length, materiais: null };
+  };
+  const largar = (ficheiros: { name: string; lastModified: number }[]) => {
+    const v = oferecer(ficheiros);
+    emitir("videos", { ...v, materiais: doEstudo.largar(ficheiros.map((f) => f.name).filter((n) => !/\.(mp4|mov|m4v|mkv)$/i.test(n))) });
   };
   // Na app quem recebe os ficheiros largados é o Rust; aqui é a página.
   const aArrastar = (e: DragEvent) => {
     e.preventDefault();
-    if (e.type === "dragenter") emitir("arrasto", true);
-    if (e.type === "dragleave" && !e.relatedTarget) emitir("arrasto", false);
+    if (e.type === "dragenter") emitir("arrasto", [...(e.dataTransfer?.items ?? [])].some((i) => i.type.startsWith("video/")) ? "videos" : "materiais");
+    if (e.type === "dragleave" && !e.relatedTarget) emitir("arrasto", null);
     if (e.type === "drop") {
-      emitir("arrasto", false);
-      emitir("videos", oferecer([...(e.dataTransfer?.files ?? [])]));
+      emitir("arrasto", null);
+      largar([...(e.dataTransfer?.files ?? [])]);
     }
   };
   const arrastos = ["dragenter", "dragover", "dragleave", "drop"] as const;
@@ -569,9 +601,26 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       jobs = [job(encontrar(tema), "aCorrer", { soApontamentos: true, etapas: etapas(saltadas, saltadas, { fase: "emCurso" }) })];
       emitir("fila", null);
     },
+    perguntasDe: (tema) => doEstudo.de(encontrar(tema)).perguntas,
+    porPerguntas: (tema, perguntas) => doEstudo.porPerguntas(encontrar(tema), perguntas),
+    avancarEstudo: doEstudo.avancar,
+    acabarEstudo: doEstudo.acabar,
+    falharEstudo: doEstudo.falhar,
+    proximosJuntados: doEstudo.proximosJuntados,
+    largar: (nomes) => largar(nomes.map((name) => ({ name, lastModified: agora.getTime() }))),
     async demonstrar(loja) {
       const comAula = ["apontamentos", "editar", "mudou-por-fora", "conflito", "nao-grava", "a-escrever", "html-mau", "html-no-texto", "por-registar"];
-      if (!comAula.includes(caso)) return;
+      const comPainel = ["conversa", "a-responder", "pergunta-falhada", "resposta-por-guardar", "estudo-sem-sessao", "exercicios"];
+      if (caso === "estudo-sem-sessao") loja.fecharFolha();
+      if (comPainel.includes(caso)) {
+        loja.estudo.escolherSeparador(caso === "exercicios" ? "exercicios" : "perguntas");
+        loja.estudo.abrir();
+      }
+      if (caso === "materiais") {
+        loja.abrirAula(encontrar("Derivadas").chave);
+        loja.escolherSeparador("materiais");
+      }
+      if (![...comAula, ...comPainel].includes(caso)) return;
       const a = encontrar("Derivadas");
       loja.abrirAula(a.chave);
       if (caso === "mudou-por-fora") {
@@ -683,6 +732,18 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         avisosDaFila = [];
         emitir("fila", null);
       }),
+    estudo: (pasta) => pedido("estudo", pasta, () => doEstudo.ler(existe(pasta))),
+    estudoPedidos: (pasta) => pedido("estudoPedidos", pasta, () => (daAula(pasta) ? doEstudo.de(existe(pasta)).pedidos : [])),
+    perguntar: (p) => pedido("perguntar", p, () => doEstudo.perguntar(existe(p.aula), p)),
+    gerarExercicios: (pasta) => pedido("gerarExercicios", pasta, () => doEstudo.gerarExercicios(existe(pasta))),
+    cancelarEstudo: (pasta, tipo) => pedido("cancelarEstudo", { pasta, tipo }, () => doEstudo.cancelar(existe(pasta), tipo)),
+    repetirEstudo: (pasta, tipo) => pedido("repetirEstudo", { pasta, tipo }, () => doEstudo.repetir(existe(pasta), tipo)),
+    esquecerEstudo: (pasta, tipo) => pedido("esquecerEstudo", { pasta, tipo }, () => doEstudo.esquecer(existe(pasta), tipo)),
+    apagarPergunta: (pasta, id) => pedido("apagarPergunta", { pasta, id }, () => doEstudo.apagar(existe(pasta), id)),
+    juntarMateriais: (pasta) => pedido("juntarMateriais", pasta, () => doEstudo.juntar(existe(pasta))),
+    juntarLargados: (pasta, id) => pedido("juntarLargados", { pasta, id }, () => doEstudo.juntarLargados(existe(pasta), id)),
+    abrirMaterial: (pasta, id) => pedido("abrirMaterial", { pasta, id }, () => undefined),
+    removerMaterial: (pasta, id) => pedido("removerMaterial", { pasta, id }, () => doEstudo.remover(existe(pasta), id)),
     preparacao: (verificar) =>
       pedido("preparacao", verificar, () => {
         const c = preparacao.claude;

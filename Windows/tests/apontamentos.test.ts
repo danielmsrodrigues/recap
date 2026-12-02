@@ -91,7 +91,7 @@ const DISCO_CHEIO = { codigo: "disco", mensagem: "Não foi possível guardar os 
 describe("ler", () => {
   it("abre_nos_apontamentos_com_formulas_tabela_esquema_e_o_slide", async () => {
     await abrir();
-    expect(todos('[role="tab"]').map(texto)).toEqual(["Apontamentos", "Transcrição"]);
+    expect(todos('[role="tab"]').map(texto)).toEqual(["Apontamentos", "Transcrição", "Materiais"]);
     expect(separador()).toBe("Apontamentos");
     expect(aVista()).toBe(true);
     expect(p.documento.querySelector(".katex")).toBeTruthy();
@@ -875,7 +875,7 @@ describe("fechar o Recap a editar", () => {
     soltar();
     await calma();
     expect(api.notasDe("Derivadas")).toContain("à última hora");
-    expect(api.chamadas.at(-1)).toMatchObject({ nome: "fechar", pedido: true });
+    expect(api.chamadas.filter((c) => !c.nome.startsWith("estudo")).at(-1)).toMatchObject({ nome: "fechar", pedido: true });
     expect(folha()).toBeNull();
   });
 

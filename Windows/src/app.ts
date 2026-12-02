@@ -13,6 +13,7 @@ import { colunaDasAulas } from "./vistas/aulas";
 import { barraLateral } from "./vistas/cadeiras";
 import { faixas } from "./vistas/fila";
 import { folhaImportar } from "./vistas/importar";
+import { painelEstudo } from "./vistas/estudo";
 import { inicio } from "./vistas/inicio";
 import { folhaPreparar } from "./vistas/preparar";
 
@@ -57,7 +58,7 @@ export async function montar(raiz: HTMLElement, api: Api, opcoes: { agora?: () =
     if (!(e.target as Element).closest("input, textarea, code") && !getSelection()?.toString()) e.preventDefault();
   };
   // Um atalho da app com o foco nos apontamentos, que estão noutra janela: chega como se fosse desta.
-  loja.notas.em("tecla", (t) => document.dispatchEvent(new KeyboardEvent("keydown", { ...t, cancelable: true })));
+  for (const n of [loja.notas, loja.estudo.pagina]) n.em("tecla", (t) => document.dispatchEvent(new KeyboardEvent("keydown", { ...t, cancelable: true })));
   const gravar = () => loja.gravarEdicao();
   const tema = window.matchMedia?.("(prefers-color-scheme: dark)");
   const mudouTema = () => loja.mudouTema();
@@ -127,6 +128,7 @@ function atalhos(loja: Loja, e: KeyboardEvent): void {
   else if (ctrl && tecla === "enter" && loja.e.edicao) fazer = () => livre && void loja.concluirEdicao();
   // Vem da página dos apontamentos; as outras barras tratam do seu.
   else if (tecla === "escape" && e.target === document && loja.e.procuraNotas) fazer = () => loja.fecharProcuraNasNotas();
+  else if (tecla === "escape" && e.target === document && livre && loja.estudo.aVista() && loja.estudo.porCima()) fazer = () => loja.estudo.fechar();
   if (!fazer) return;
   // Mesmo sem nada a fazer: recarregar a página ou a procura do browser não são para aqui.
   e.preventDefault();
@@ -142,14 +144,20 @@ function janela(loja: Loja): No[] {
   return [
     h(
       "div",
-      { classe: "janela", chave: "janela", inert: e.folhas.length > 0 },
-      barraLateral(loja), colunaDasAulas(loja), h("main", { classe: "direita" }, faixas(loja), avisosDasNotas(loja), detalhe(loja), paginaDasNotas(loja)),
+      { classe: loja.estudo.aVista() ? "janela com-estudo" : "janela", chave: "janela", inert: e.folhas.length > 0 },
+      barraLateral(loja), colunaDasAulas(loja), h("main", { classe: "direita" }, faixas(loja), avisosDasNotas(loja), detalhe(loja), paginaDasNotas(loja)), painelEstudo(loja),
     ),
     // Fora da janela, para se ver e ouvir também com uma folha aberta.
     avisos(loja),
     ...e.folhas.map((f, i) => folha(loja, f, i, i < e.folhas.length - 1)),
-    ...(e.arrasto ? [h("div", { classe: "arrasto", chave: "arrasto", "aria-hidden": "true" }, h("p", {}, icone("video"), "Larga para importar"))] : []),
+    ...(e.arrasto ? [h("div", { classe: "arrasto", chave: "arrasto", "aria-hidden": "true" }, oQueSeLarga(loja, e.arrasto))] : []),
   ];
+}
+
+function oQueSeLarga(loja: Loja, o: "videos" | "materiais"): No {
+  if (o === "videos") return h("p", {}, icone("video"), "Larga para importar");
+  const aula = loja.estudo.aula();
+  return aula ? h("p", {}, icone("documento"), `Larga para juntar a "${aula.titulo}"`) : h("p", {}, icone("documento"), "Abre primeiro a aula a que o queres juntar");
 }
 
 function detalhe(loja: Loja): Filho {
