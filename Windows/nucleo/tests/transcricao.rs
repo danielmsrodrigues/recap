@@ -4,7 +4,7 @@
 use nucleo::motor::{ErroMotor, Reconhecedor};
 use nucleo::transcricao::{
     limpar, para_mono, ponto_de_corte, prompt_do_glossario, transcrever, ErroAudio, ErroTranscricao, FonteAudio, IdiomaAula,
-    ResultadoTranscricao, saltos_alternativos,
+    ResultadoTranscricao, plano_de_salto,
 };
 use nucleo::Segmento;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -503,36 +503,50 @@ fn multiplos_exatos_do_bloco_nao_perdem_nem_repetem_audio() {
 }
 
 // ---------------------------------------------------------------------------
-// saltos_alternativos: o que tentar quando o Windows recusa um salto para lá do fim
+// plano_de_salto: nunca se pede ao Windows um salto para lá do fim da apresentação
 // ---------------------------------------------------------------------------
 
 #[test]
-fn salto_recusado_dentro_da_duracao_declarada_e_erro_a_sério() {
-    assert_eq!(saltos_alternativos(50.0, 100.0), Vec::<f64>::new());
-    assert_eq!(saltos_alternativos(99.9, 100.0), Vec::<f64>::new());
+fn salto_dentro_da_duracao_declarada_e_direto() {
+    let p = plano_de_salto(50.0, 100.0);
+    assert_eq!(p.posicoes, vec![50.0]);
+    assert!(!p.reabrir_se_falhar);
+    assert_eq!(plano_de_salto(98.9, 100.0).posicoes, vec![98.9]);
 }
 
 #[test]
-fn salto_para_la_da_duracao_declarada_tenta_antes_do_fim_e_depois_do_zero() {
-    assert_eq!(saltos_alternativos(304.0, 100.0), vec![99.0, 0.0]);
-    assert_eq!(saltos_alternativos(100.0, 100.0), vec![99.0, 0.0]);
-    // Duração curta: "antes do fim" já é o zero.
-    assert_eq!(saltos_alternativos(5.0, 0.5), vec![0.0]);
+fn salto_igual_ou_para_la_da_duracao_declarada_vai_para_um_segundo_antes_do_fim() {
+    for alvo in [100.0, 304.0, 1e6] {
+        let p = plano_de_salto(alvo, 100.0);
+        assert_eq!(p.posicoes, vec![99.0, 0.0], "alvo {alvo}");
+        assert!(!p.reabrir_se_falhar);
+    }
 }
 
 #[test]
-fn salto_sem_duracao_conhecida_tenta_o_zero() {
-    assert_eq!(saltos_alternativos(304.0, 0.0), vec![0.0]);
-    assert_eq!(saltos_alternativos(304.0, f64::NAN), vec![0.0]);
-    // No zero não há nada mais antigo para tentar.
-    assert_eq!(saltos_alternativos(0.0, 0.0), Vec::<f64>::new());
+fn duracao_declarada_abaixo_de_1_s_salta_para_o_zero() {
+    assert_eq!(plano_de_salto(5.0, 0.5).posicoes, vec![0.0]);
+    assert_eq!(plano_de_salto(0.4, 0.4).posicoes, vec![0.0]);
 }
 
 #[test]
-fn saltos_alternativos_so_vao_para_tras() {
-    for (alvo, declarada) in [(10.0, 5.0), (1.0, 100.0), (3.0, 3.0), (0.5, 0.0)] {
-        for a in saltos_alternativos(alvo, declarada) {
-            assert!(a < alvo && a >= 0.0, "{alvo} {declarada} -> {a}");
+fn duracao_desconhecida_salta_ao_alvo_com_o_zero_de_reserva_e_reabre_se_falhar() {
+    for desconhecida in [0.0, -1.0, f64::NAN] {
+        let p = plano_de_salto(304.0, desconhecida);
+        assert_eq!(p.posicoes, vec![304.0, 0.0]);
+        assert!(p.reabrir_se_falhar);
+    }
+    // No zero não há nada a reabrir.
+    let p = plano_de_salto(0.0, 0.0);
+    assert_eq!(p.posicoes, vec![0.0]);
+    assert!(!p.reabrir_se_falhar);
+}
+
+#[test]
+fn plano_de_salto_nunca_passa_do_alvo_nem_fica_negativo() {
+    for (alvo, declarada) in [(10.0, 5.0), (1.0, 100.0), (3.0, 3.0), (0.5, 0.0), (0.0, 7.0)] {
+        for a in plano_de_salto(alvo, declarada).posicoes {
+            assert!(a <= alvo.max(0.0) && a >= 0.0, "{alvo} {declarada} -> {a}");
         }
     }
 }

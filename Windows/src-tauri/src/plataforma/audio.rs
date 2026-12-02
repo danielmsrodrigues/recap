@@ -8,11 +8,11 @@
 //! A fonte tem de ser aberta e usada na mesma thread (o COM e o Media Foundation inicializam-se por thread,
 //! e desfazem-se quando a fonte morre).
 
-use nucleo::transcricao::{para_mono, saltos_alternativos, ErroAudio, FonteAudio};
+use nucleo::transcricao::{para_mono, plano_de_salto, ErroAudio, FonteAudio};
 use std::ffi::OsStr;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::core::{Error, Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -127,6 +127,20 @@ fn hex(e: &Error) -> String {
     format!("{} (0x{:08X})", e.message().trim(), e.code().0 as u32)
 }
 
+/// Abre o ficheiro com só a primeira faixa de áudio selecionada. Devolve o leitor, o fluxo (se foi preciso),
+/// o índice da faixa e o seu subtipo.
+fn abrir_leitor(caminho: &Path) -> Result<(IMFSourceReader, Option<IMFByteStream>, u32, GUID), ErroAudio> {
+    let formato = nome_do_formato(caminho);
+    let (leitor, fluxo) = criar_leitor(caminho).map_err(|e| classificar(&e, &formato))?;
+    // Só o áudio: nenhum fotograma é descodificado.
+    // SAFETY: o leitor é válido; os índices especiais são constantes do Media Foundation (negativos, em u32).
+    unsafe { leitor.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false) }.map_err(|e| classificar(&e, &formato))?;
+    let (indice, subtipo) = primeira_faixa_de_audio(&leitor)?;
+    // SAFETY: como acima.
+    unsafe { leitor.SetStreamSelection(indice, true) }.map_err(|e| classificar(&e, &formato))?;
+    Ok((leitor, fluxo, indice, subtipo))
+}
+
 /// O que o utilizador deve ler quando o Media Foundation falha. `codec` é o formato em causa (para a mensagem).
 /// Só a falta de um descodificador (ou de um leitor do contentor) é `CodecEmFalta`: `MF_E_INVALIDMEDIATYPE` quer
 /// dizer que havia descodificador e recusou o formato pedido, o que é outro problema (`NaoLido`, com o código).
@@ -162,6 +176,11 @@ fn nome_do_codec(subtipo: &GUID) -> String {
     }
 }
 
+/// O Windows recusa saltos para lá do fim da apresentação com estes códigos (o ASF usa o seu).
+fn fora_do_fim(c: HRESULT) -> bool {
+    c == MF_E_INVALIDREQUEST || c == MF_E_ASF_OUTOFRANGE
+}
+
 fn nome_do_formato(caminho: &Path) -> String {
     match caminho.extension().and_then(|e| e.to_str()) {
         Some(e) if !e.is_empty() => e.to_uppercase(),
@@ -177,6 +196,8 @@ pub struct FonteMediaFoundation {
     // A ordem importa: o leitor e o fluxo morrem antes do `MFShutdown`.
     leitor: IMFSourceReader,
     _fluxo: Option<IMFByteStream>,
+    /// Para reabrir o ficheiro se um salto estragar o leitor.
+    caminho: PathBuf,
     indice: u32,
     canais: usize,
     duracao: f64,
@@ -196,16 +217,7 @@ impl FonteMediaFoundation {
             Err(_) => {} // permissões e outros casos: o Media Foundation diz melhor
         }
         let plataforma = Plataforma::iniciar()?;
-        let formato = nome_do_formato(caminho);
-        let (leitor, fluxo) = criar_leitor(caminho).map_err(|e| classificar(&e, &formato))?;
-
-        // Só o áudio: nenhum fotograma é descodificado.
-        // SAFETY: o leitor é válido; os índices especiais são constantes do Media Foundation (negativos, em u32).
-        unsafe { leitor.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false) }
-            .map_err(|e| classificar(&e, &formato))?;
-        let (indice, subtipo) = primeira_faixa_de_audio(&leitor)?;
-        // SAFETY: como acima.
-        unsafe { leitor.SetStreamSelection(indice, true) }.map_err(|e| classificar(&e, &formato))?;
+        let (leitor, fluxo, indice, subtipo) = abrir_leitor(caminho)?;
         let codec = nome_do_codec(&subtipo);
 
         // Sem duração declarada (ou ilegível) abre-se na mesma: lê-se até ao fim verdadeiro do áudio.
@@ -213,6 +225,7 @@ impl FonteMediaFoundation {
         let mut fonte = FonteMediaFoundation {
             leitor,
             _fluxo: fluxo,
+            caminho: caminho.to_path_buf(),
             indice,
             canais: 1,
             duracao,
@@ -259,23 +272,37 @@ impl FonteMediaFoundation {
         })
     }
 
-    /// Posiciona o leitor `PRE_ROLO` segundos antes da amostra absoluta `amostra` (sem passar do início).
-    /// Se o Windows recusar um salto para lá do fim (`MF_E_INVALIDREQUEST`), tenta as posições de
-    /// `saltos_alternativos` e lê dali para a frente; qualquer outra recusa é um erro.
-    fn saltar(&self, amostra: i64) -> Result<(), ErroAudio> {
-        let segundos = (amostra as f64 / f64::from(TAXA_HZ) - PRE_ROLO).max(0.0);
-        match self.posicionar(segundos) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == MF_E_INVALIDREQUEST => {
-                for alternativa in saltos_alternativos(segundos, self.duracao) {
-                    if self.posicionar(alternativa).is_ok() {
-                        return Ok(());
-                    }
-                }
-                Err(self.erro(&e))
+    /// Posiciona o leitor `PRE_ROLO` segundos antes da amostra absoluta `amostra` (sem passar do início),
+    /// seguindo o `plano_de_salto`: nunca se pede um salto para lá do fim declarado. Passa-se à posição
+    /// seguinte do plano quando o Windows recusa por estar fora do ficheiro; qualquer outra recusa é um erro.
+    /// Devolve se, falhando a primeira leitura, vale a pena reabrir o ficheiro (duração desconhecida).
+    fn saltar(&self, amostra: i64) -> Result<bool, ErroAudio> {
+        let alvo = (amostra as f64 / f64::from(TAXA_HZ) - PRE_ROLO).max(0.0);
+        let plano = plano_de_salto(alvo, self.duracao);
+        let mut recusa: Option<Error> = None;
+        for (i, posicao) in plano.posicoes.iter().enumerate() {
+            match self.posicionar(*posicao) {
+                Ok(()) => return Ok(plano.reabrir_se_falhar && i == 0),
+                Err(e) if fora_do_fim(e.code()) => recusa = Some(e),
+                Err(e) => return Err(self.erro(&e)),
             }
-            Err(e) => Err(self.erro(&e)),
         }
+        Err(match recusa {
+            Some(e) => self.erro(&e),
+            None => ErroAudio::NaoLido("O Windows não aceitou nenhuma posição no ficheiro.".into()),
+        })
+    }
+
+    /// Abre o ficheiro de novo (o leitor pode ter ficado inutilizável depois de um salto recusado) e
+    /// posiciona-o no início.
+    fn reabrir(&mut self) -> Result<(), ErroAudio> {
+        let (leitor, fluxo, indice, subtipo) = abrir_leitor(&self.caminho)?;
+        self.leitor = leitor;
+        self._fluxo = fluxo;
+        self.indice = indice;
+        self.codec = nome_do_codec(&subtipo);
+        self.pedir_formato()?;
+        self.posicionar(0.0).map_err(|e| self.erro(&e))
     }
 
     fn posicionar(&self, segundos: f64) -> Result<(), Error> {
@@ -305,7 +332,8 @@ impl FonteAudio for FonteMediaFoundation {
 
         // Salta um pouco antes de `inicio`: os descodificadores (AAC, MP3…) precisam de um pré-rolo para a
         // primeira amostra sair certa. As amostras antes de `inicio` cortam-se mais abaixo, pelo tempo.
-        self.saltar(primeira)?;
+        let mut reabrivel = self.saltar(primeira)?;
+        let mut leu_depois_do_salto = false;
 
         let mut saida: Vec<f32> = Vec::with_capacity(pedidas.min(TAXA_HZ as usize * 400));
         let mut cursor = primeira; // índice absoluto da próxima amostra a escrever
@@ -316,10 +344,22 @@ impl FonteAudio for FonteMediaFoundation {
             let mut tempo = 0i64;
             let mut amostra: Option<IMFSample> = None;
             // SAFETY: os três ponteiros de saída apontam para locais que vivem até ao fim da chamada.
-            unsafe {
+            let lida = unsafe {
                 self.leitor.ReadSample(self.indice, 0, None, Some(&mut flags), Some(&mut tempo), Some(&mut amostra))
+            };
+            // A recusa de um salto para lá do fim pode só aparecer aqui (erro ou bandeira de erro), e o leitor
+            // pode já não servir: sem duração conhecida, reabre-se o ficheiro uma vez e lê-se a partir do zero.
+            let recusado = match &lida {
+                Err(e) => fora_do_fim(e.code()),
+                Ok(()) => flags as i32 & MF_SOURCE_READERF_ERROR.0 != 0,
+            };
+            if recusado && reabrivel && !leu_depois_do_salto {
+                reabrivel = false;
+                self.reabrir()?;
+                continue;
             }
-            .map_err(|e| self.erro(&e))?;
+            lida.map_err(|e| self.erro(&e))?;
+            leu_depois_do_salto = true;
             let f = flags as i32;
             if f & MF_SOURCE_READERF_ERROR.0 != 0 {
                 return Err(ErroAudio::NaoLido("O Windows falhou a meio da leitura do áudio.".into()));
@@ -337,7 +377,8 @@ impl FonteAudio for FonteMediaFoundation {
                         return Err(ErroAudio::NaoLido("O formato do áudio mudou várias vezes a meio do ficheiro.".into()));
                     }
                     self.pedir_formato()?;
-                    self.saltar(cursor)?;
+                    reabrivel = self.saltar(cursor)? && reabrivel;
+                    leu_depois_do_salto = false;
                     continue;
                 }
             }

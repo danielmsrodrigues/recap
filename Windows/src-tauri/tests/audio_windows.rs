@@ -483,9 +483,10 @@ fn aac_em_mp4_ler_em_dois_blocos_da_o_mesmo_que_ler_de_seguida() {
     em_dois.extend(fonte.ler(20.0, 20.0).unwrap());
     assert!((inteiro.len() as i64 - 640_000).abs() < 1_600, "{}", inteiro.len());
     // O segundo bloco recomeça o reamostrador numa fronteira de fotograma AAC: a grelha de 16 kHz pode ficar
-    // deslocada de uma fração de amostra (e a leitura de uma amostra inteira). Por isso o comprimento só pode
-    // diferir de uns poucos pontos, e compara-se com o melhor alinhamento de ±2 amostras. Um buraco ou uma
-    // repetição a sério (mesmo de 20 ms = 320 amostras) falha nas duas coisas.
+    // deslocada de uma fração de amostra (e a leitura de uma amostra inteira). Compara-se com o melhor
+    // alinhamento de ±2 amostras: um deslocamento de uma amostra dá ~0,12 de diferença máxima, e um buraco ou
+    // uma repetição a sério (mesmo de 20 ms = 320 amostras) dá ~1, por isso o limite é 0,2. A verificação do
+    // comprimento só apanha diferenças grandes; é a comparação amostra a amostra que apanha um buraco de 20 ms.
     assert!((inteiro.len() as i64 - em_dois.len() as i64).abs() <= 8, "{} contra {}", inteiro.len(), em_dois.len());
     let junta = 320_000i64; // aos 20 s: uma janela de 10 ms em volta fica de fora
     let pior_por_alinhamento: Vec<(i64, f32)> = (-2i64..=2)
@@ -497,8 +498,10 @@ fn aac_em_mp4_ler_em_dois_blocos_da_o_mesmo_que_ler_de_seguida() {
             (desvio, pior)
         })
         .collect();
+    // Para lá do fim do MP4 (que tem 60 s): leitura vazia, sem erro.
+    assert!(fonte.ler(75.0, 2.0).unwrap().is_empty(), "esperava uma leitura vazia depois do fim do MP4");
     let (desvio, pior) = pior_por_alinhamento.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-    assert!(pior < 0.12, "melhor alinhamento {desvio}: diferença máxima {pior} ({pior_por_alinhamento:?})");
+    assert!(pior < 0.2, "melhor alinhamento {desvio}: diferença máxima {pior} ({pior_por_alinhamento:?})");
 }
 
 /// Motor que procura marcadores (rajadas de 0,5 s muito mais fortes que o resto) e devolve um segmento em cada um.

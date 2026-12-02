@@ -397,29 +397,41 @@ pub fn prompt_do_glossario(glossario: &str, idioma: IdiomaAula) -> String {
     texto
 }
 
-/// Posições (em segundos) onde tentar saltar quando o Windows recusa saltar para `alvo` por ficar para lá do fim
-/// da apresentação (`MF_E_INVALIDREQUEST`), por ordem. Só se tentam se `alvo` está na duração declarada ou
-/// para lá dela (ou se ela é desconhecida): dentro da duração declarada, a recusa é um erro a sério e não há
-/// alternativas. Cada alternativa é anterior a `alvo`: lê-se dali para a frente (o corte por tempos tira o que
-/// sobra) e, se o áudio de facto acabou, a leitura sai vazia. Assim um ficheiro com a duração mal declarada
-/// não perde a transcrição, e um fim verdadeiro também não passa por truncagem.
-pub fn saltos_alternativos(alvo: f64, declarada: f64) -> Vec<f64> {
+/// Onde saltar antes de ler, em segundos.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanoDeSalto {
+    /// Posições a tentar, por ordem: passa-se à seguinte quando o Windows recusa a anterior por ficar fora do
+    /// que o ficheiro tem (`MF_E_INVALIDREQUEST`, `MF_E_ASF_OUTOFRANGE`). Qualquer outra recusa é um erro.
+    pub posicoes: Vec<f64>,
+    /// A duração é desconhecida e o salto foi para o alvo: se a primeira leitura falhar, o leitor pode já não
+    /// servir, e reabre-se o ficheiro uma vez para ler a partir do zero.
+    pub reabrir_se_falhar: bool,
+}
+
+/// Nunca se pede ao Windows um salto para lá do fim da apresentação (a recusa pode vir só na leitura seguinte,
+/// ou o salto pode ir direto para o fim e truncar em silêncio um ficheiro com a duração mal declarada).
+/// Com duração declarada, um alvo no fim ou depois dele vira "um segundo antes do fim declarado" e lê-se dali
+/// para a frente (o corte por tempos tira o que sobra; se o áudio acabou de facto, a leitura sai vazia).
+/// Sem duração, salta-se ao alvo e, se o Windows recusar, ao zero.
+pub fn plano_de_salto(alvo: f64, declarada: f64) -> PlanoDeSalto {
+    let alvo = if alvo.is_finite() { alvo.max(0.0) } else { 0.0 };
     let conhecida = declarada.is_finite() && declarada > 0.0;
-    if conhecida && alvo < declarada {
-        return Vec::new();
-    }
-    let mut candidatas = Vec::new();
-    if conhecida {
-        candidatas.push((declarada - 1.0).max(0.0)); // um pouco antes do fim declarado
-    }
-    candidatas.push(0.0);
-    let mut saida: Vec<f64> = Vec::new();
-    for c in candidatas {
-        if c < alvo && !saida.contains(&c) {
-            saida.push(c);
+    let mut posicoes = Vec::new();
+    let mut juntar = |p: f64| {
+        if !posicoes.contains(&p) {
+            posicoes.push(p);
         }
+    };
+    if conhecida && alvo >= declarada {
+        juntar((declarada - 1.0).max(0.0));
+        juntar(0.0);
+    } else if conhecida {
+        juntar(alvo);
+    } else {
+        juntar(alvo);
+        juntar(0.0);
     }
-    saida
+    PlanoDeSalto { posicoes, reabrir_se_falhar: !conhecida && alvo > 0.0 }
 }
 
 /// Junta `canais` canais intercalados num só (média). Uma amostra incompleta no fim deita-se fora.
