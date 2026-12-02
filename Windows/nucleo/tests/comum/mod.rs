@@ -1,6 +1,8 @@
 //! Apoio aos testes da biblioteca e da procura: pastas temporárias e aulas inventadas.
 #![allow(dead_code)]
 
+pub mod swift;
+
 use chrono::{DateTime, Local, TimeZone, Utc};
 use nucleo::*;
 use std::fs;

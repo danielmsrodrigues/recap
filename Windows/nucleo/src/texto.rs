@@ -82,3 +82,15 @@ fn trocar_caixa(texto: &str) -> String {
         })
         .collect()
 }
+
+/// Junta os bocados fixos de um texto com os valores que vão entre eles (`"a \(x) b"` do Swift são os bocados
+/// `["a ", " b"]` e o valor `x`). Tem de haver um bocado a mais do que valores.
+pub fn montar(pecas: &[&str], valores: &[&str]) -> String {
+    debug_assert_eq!(pecas.len(), valores.len() + 1, "bocados a mais ou a menos para os valores");
+    let mut saida = String::from(pecas[0]);
+    for (v, p) in valores.iter().zip(&pecas[1..]) {
+        saida.push_str(v);
+        saida.push_str(p);
+    }
+    saida
+}

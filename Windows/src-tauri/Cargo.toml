@@ -15,9 +15,14 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "~2.13", features = [] }
 nucleo = { path = "../nucleo" }
 
-# Media Foundation: tirar o áudio dos vídeos sem ffmpeg (a versão é a que o Tauri já traz no Cargo.lock).
+# Media Foundation (tirar o áudio dos vídeos sem ffmpeg) e Windows.Data.Pdf (desenhar as páginas dos PDFs). A versão é
+# a que o Tauri já traz no Cargo.lock.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Data_Pdf",
+    "Foundation",
+    "Storage_Streams",
+    "UI",
     "Win32_Foundation",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
@@ -25,3 +30,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_UI_Shell",
 ] }
+
+[dev-dependencies]
+# Só para os testes das páginas dos PDFs lerem o JPEG que sai (a mesma versão do núcleo).
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

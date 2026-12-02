@@ -2,3 +2,5 @@
 
 #[cfg(windows)]
 pub mod audio;
+#[cfg(windows)]
+pub mod pdf;

@@ -188,15 +188,21 @@ pub fn nome_de_pasta(nome: &str) -> String {
     evitar_reservado(s)
 }
 
-fn evitar_reservado(nome: &str) -> String {
+/// O nome (com ou sem extensão) é um dos que o Windows reserva: CON, PRN, AUX, NUL, COM1…COM9, LPT1…LPT9.
+pub fn e_nome_reservado(nome: &str) -> bool {
     let fim_do_nome = nome.find('.').unwrap_or(nome.len());
-    let radical = nome[..fim_do_nome].trim_end();
-    let maiusculas = radical.to_uppercase();
-    let reservado = matches!(maiusculas.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+    let maiusculas = nome[..fim_do_nome].trim_end().to_uppercase();
+    matches!(maiusculas.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (maiusculas.len() == 4
             && (maiusculas.starts_with("COM") || maiusculas.starts_with("LPT"))
-            && matches!(maiusculas.as_bytes()[3], b'1'..=b'9'));
-    if reservado {
+            && matches!(maiusculas.as_bytes()[3], b'1'..=b'9'))
+}
+
+/// Um nome reservado leva `_` a seguir ao nome (antes da extensão).
+pub fn evitar_reservado(nome: &str) -> String {
+    if e_nome_reservado(nome) {
+        let fim_do_nome = nome.find('.').unwrap_or(nome.len());
+        let radical = nome[..fim_do_nome].trim_end();
         format!("{radical}_{}", &nome[radical.len()..])
     } else {
         nome.to_string()

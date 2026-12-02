@@ -1,0 +1,198 @@
+//! Outros materiais do professor juntados à aula além dos PDFs dos slides (folhas de Excel, documentos de Word,
+//! apresentações de PowerPoint, imagens, texto), em `materiais/`, e os próprios PDFs dos slides. Guardam-se e vão
+//! para o Claude como os ficheiros do chat (`anexos`): entram no pedido dos apontamentos e no das perguntas, mas
+//! não aparecem como slides. `Materiais.swift` e a parte de `Disco.swift` que junta PDFs.
+
+use crate::anexos::{self, ErroAnexo, Tipo};
+use crate::claude::Bloco;
+use crate::disco::{caminho_fs, gravar, gravar_bytes, ler, listar, Documento, ErroDisco};
+use crate::modelos::AulaMeta;
+use crate::pdfs::{pdfs_professor, tamanho_pdfs, PdfProfessor};
+use crate::slides::apagar_paginas;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub const PASTA: &str = "materiais";
+/// O texto de todos os materiais junto (Excel, Word, PowerPoint, texto) vai até aqui: muitas folhas de cálculo
+/// enchiam o pedido (e a conta), em cada pergunta.
+pub const MAXIMO_CARACTERES: usize = 150_000;
+/// Acima disto (somando os PDFs do professor e os materiais) o pedido ao Claude fica demasiado grande (o limite
+/// é ~32 MB no total).
+pub const TAMANHO_MAXIMO_PDF: u64 = 24 * 1_048_576;
+const AULA_JSON: &str = "aula.json";
+const MB: u64 = 1_048_576;
+
+fn escondido(nome: &str, caminho: &Path) -> bool {
+    if nome.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM (o Thumbs.db, o desktop.ini).
+        if let Ok(m) = fs::metadata(caminho_fs(caminho)) {
+            return m.file_attributes() & 0x6 != 0;
+        }
+    }
+    let _ = caminho;
+    false
+}
+
+/// Pela ordem em que foram juntados (a data de criação; no empate, o nome). Os escondidos e os temporários não contam.
+pub fn nomes(aula: &Path) -> Result<Vec<String>, ErroDisco> {
+    let mut ficheiros: Vec<(SystemTime, String)> = Vec::new();
+    for e in listar(&aula.join(PASTA))? {
+        if e.pasta || escondido(&e.nome, &e.caminho) {
+            continue;
+        }
+        let criado = fs::metadata(caminho_fs(&e.caminho))
+            .ok()
+            .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        ficheiros.push((criado, e.nome));
+    }
+    ficheiros.sort();
+    Ok(ficheiros.into_iter().map(|(_, n)| n).collect())
+}
+
+/// A parte de `MAXIMO_CARACTERES` de cada material que vai em texto (os que não são imagem nem PDF).
+fn caracteres_por_ficheiro(nomes: &[String]) -> usize {
+    let em_texto = nomes.iter().filter(|n| !matches!(anexos::tipo(n), Some(Tipo::Imagem | Tipo::Pdf))).count();
+    MAXIMO_CARACTERES / em_texto.max(1)
+}
+
+/// O que todos ocupam no pedido: contam para o limite, com os PDFs do professor. Uma imagem vai inteira; um Excel,
+/// Word, PowerPoint ou texto vai em texto, até à sua parte de `MAXIMO_CARACTERES` (o ficheiro pode ser muito maior,
+/// ou, comprimido como um Excel, muito mais pequeno do que o texto que dá).
+pub fn tamanho(aula: &Path) -> Result<u64, ErroDisco> {
+    let nomes = nomes(aula)?;
+    let por_texto = caracteres_por_ficheiro(&nomes) as u64;
+    Ok(nomes
+        .iter()
+        .map(|nome| {
+            let bytes = anexos::tamanho(nome, aula, PASTA);
+            match anexos::tipo(nome) {
+                Some(Tipo::Imagem | Tipo::Pdf) => bytes,
+                Some(Tipo::Texto) => bytes.min(por_texto),
+                _ => por_texto,
+            }
+        })
+        .sum())
+}
+
+/// Copia os ficheiros para a aula e devolve os nomes com que ficaram. Um igual a um já juntado é saltado. Recusa o
+/// que não sabe ler, e o que passaria o limite do pedido somado aos PDFs (`TAMANHO_MAXIMO_PDF`): o que passou fica
+/// de fora, os anteriores ficam juntados.
+pub fn juntar(origens: &[PathBuf], aula: &Path) -> Result<Vec<String>, ErroAnexo> {
+    let mut juntados: Vec<String> = Vec::new();
+    for origem in origens {
+        let Some(nome) = anexos::juntar_se_novo(origem, aula, PASTA)? else { continue };
+        let total = tamanho_pdfs(aula)? + tamanho(aula)?;
+        if total > TAMANHO_MAXIMO_PDF {
+            let _ = fs::remove_file(caminho_fs(&anexos::url(&nome, aula, PASTA)));
+            let antes = if juntados.is_empty() { String::new() } else { format!(" Os anteriores ({}) ficaram juntados.", juntados.join(", ")) };
+            let nome_origem = origem.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            return Err(ErroAnexo::LimiteDoPedido(format!(
+                "Com \"{nome_origem}\", os PDFs e os materiais desta aula ficavam com {} MB; o máximo é {} MB.{antes}",
+                total / MB,
+                TAMANHO_MAXIMO_PDF / MB
+            )));
+        }
+        juntados.push(nome);
+    }
+    Ok(juntados)
+}
+
+/// Para o pedido ao Claude (Excel, Word e PowerPoint já em texto). Lê do disco: fora do fio principal.
+pub fn blocos(aula: &Path) -> Vec<Bloco> {
+    blocos_com_avisos(aula).0
+}
+
+/// O mesmo, mais uma frase para cada material que não se leu (ou se a pasta não se lista).
+pub fn blocos_com_avisos(aula: &Path) -> (Vec<Bloco>, Vec<String>) {
+    match nomes(aula) {
+        Ok(nomes) => anexos::blocos_com_avisos(&nomes, aula, PASTA, caracteres_por_ficheiro(&nomes)),
+        Err(e) => (Vec::new(), vec![format!("Não foi possível ver os materiais do professor desta aula ({e}): ficam de fora do pedido.")]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PDFs do professor
+// ---------------------------------------------------------------------------
+
+/// Os dois ficheiros têm o mesmo conteúdo.
+fn iguais(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(caminho_fs(a)), fs::metadata(caminho_fs(b))) else { return false };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(caminho_fs(a)), fs::File::open(caminho_fs(b))) else { return false };
+    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    let mut resta = ma.len() as usize;
+    while resta > 0 {
+        let n = resta.min(ba.len());
+        if fa.read_exact(&mut ba[..n]).is_err() || fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+        resta -= n;
+    }
+    true
+}
+
+/// Copia um PDF do professor para a aula, com o número a seguir ao maior que já lá está (nunca reaproveita um mais
+/// baixo enquanto houver um mais alto: os apontamentos já feitos apontam para as páginas deles), e guarda o nome
+/// original em `aula.json` (`nomesPDFs`), sem mexer no resto do ficheiro. Um PDF igual a um já juntado não se junta
+/// outra vez: devolve o número desse. O limite conta também com os materiais: vão todos no mesmo pedido.
+pub fn juntar_pdf(origem: &Path, aula: &Path) -> Result<u32, ErroAnexo> {
+    let nome_original = origem.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tamanho_origem = fs::metadata(caminho_fs(origem)).map_err(|_| ErroAnexo::NaoLido(nome_original.clone()))?.len();
+    let existentes = pdfs_professor(aula, &BTreeMap::new())?;
+    if let Some(igual) = existentes.iter().find(|p| iguais(&p.caminho(aula), origem)) {
+        return Ok(igual.numero);
+    }
+
+    let materiais = tamanho(aula)?;
+    let dos_existentes: u64 = existentes.iter().map(|p| fs::metadata(caminho_fs(&p.caminho(aula))).map(|m| m.len()).unwrap_or(0)).sum();
+    let total = dos_existentes + tamanho_origem + materiais;
+    if total > TAMANHO_MAXIMO_PDF {
+        let (mb, maximo) = (total / MB, TAMANHO_MAXIMO_PDF / MB);
+        let qual = if materiais > 0 {
+            format!("Os PDFs e os materiais desta aula ficavam com {mb} MB")
+        } else if existentes.is_empty() {
+            format!("O PDF tem {mb} MB")
+        } else {
+            format!("Os PDFs desta aula ficavam com {mb} MB")
+        };
+        return Err(ErroAnexo::LimiteDoPedido(format!(
+            "{qual}; o máximo é {maximo} MB. Exporta-os com menos qualidade (por exemplo, ao imprimir para PDF ou numa ferramenta de compressão de PDF) e tenta de novo."
+        )));
+    }
+
+    // O `aula.json` lê-se antes de copiar: se não se lê (a chegar da nuvem, estragado), não se copia nada. Sem ele
+    // (uma pasta que não é uma aula) junta-se na mesma, só não há onde guardar o nome.
+    let ficheiro_meta = aula.join(AULA_JSON);
+    let meta: Option<AulaMeta> = match ler::<AulaMeta>(&ficheiro_meta) {
+        Ok(d) => Some(d.valor),
+        Err(ErroDisco::NaoExiste) => None,
+        Err(e) => return Err(e.into()),
+    };
+
+    let numero = existentes.iter().map(|p| p.numero).max().unwrap_or(0) + 1;
+    let pdf = PdfProfessor { numero, nome: Some(nome_original.clone()) };
+    let dados = fs::read(caminho_fs(origem)).map_err(|_| ErroAnexo::NaoLido(nome_original.clone()))?;
+    // Um ficheiro novo, não uma cópia; e as páginas de um PDF removido que tinha este número já não correspondem.
+    apagar_paginas(&pdf, aula);
+    let destino = pdf.caminho(aula);
+    gravar_bytes(&destino, &dados)?;
+    if let Some(mut meta) = meta {
+        meta.nomes_pdfs.get_or_insert_with(BTreeMap::new).insert(pdf.ficheiro(), nome_original);
+        if let Err(e) = gravar(&ficheiro_meta, &Documento::novo(meta)) {
+            let _ = fs::remove_file(caminho_fs(&destino));
+            return Err(e.into());
+        }
+    }
+    Ok(numero)
+}
