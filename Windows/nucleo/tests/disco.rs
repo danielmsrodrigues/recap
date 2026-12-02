@@ -187,8 +187,53 @@ fn curso_e_definicoes() {
             "organizacao": "anoESemestre", "iniciosPeriodos": [9, 2], "duracaoCurso": 4
         })
     );
-    fs::write(&d, r#"{"contextoCurso": "", "idiomaAulas": "es"}"#).unwrap();
-    assert!(matches!(ler::<DefinicoesPartilhadas>(&d), Err(ErroDisco::Json(_))));
+}
+
+#[test]
+fn definicoes_com_campos_em_falta_ou_nulos_usam_o_por_defeito() {
+    let pasta = Pasta::nova();
+    let d = pasta.caminho("definicoes.json");
+    let defeito = DefinicoesPartilhadas::por_defeito();
+    // Como o init(from:) do Swift: cada campo em falta (ou null) vale o de porDefeito.
+    fs::write(&d, "{}").unwrap();
+    assert_eq!(ler::<DefinicoesPartilhadas>(&d).unwrap().valor, defeito);
+    fs::write(
+        &d,
+        r#"{"contextoCurso": null, "linguaApontamentos": null, "idiomaAulas": "fr", "organizacao": null,
+            "iniciosPeriodos": null, "duracaoCurso": 3, "futuro": 1}"#,
+    )
+    .unwrap();
+    let lida = ler::<DefinicoesPartilhadas>(&d).unwrap();
+    assert_eq!(lida.valor.idioma_aulas, "fr");
+    assert_eq!(lida.valor.duracao_curso, 3);
+    assert_eq!(lida.valor.lingua_apontamentos, "pt-PT");
+    assert_eq!(lida.valor.inicios_periodos, vec![9, 2]);
+    assert_eq!(lida.valor.extra["futuro"], 1);
+}
+
+#[test]
+fn nulos_valem_o_mesmo_que_campo_em_falta() {
+    let pasta = Pasta::nova();
+    let f = pasta.caminho("aula.json");
+    fs::write(
+        &f,
+        r#"{"titulo": "A", "data": "2026-10-24T14:07:00Z", "criadaEm": null, "geracoes": null, "revista": null,
+            "video": null, "duracao": null, "editadoEm": null, "nomesPDFs": null, "naoPercebi": null}"#,
+    )
+    .unwrap();
+    let a = ler::<AulaMeta>(&f).unwrap().valor;
+    assert_eq!(a.criada_em, a.data);
+    assert!(a.geracoes.is_empty());
+    assert!(!a.revista);
+    assert!(a.video.is_none() && a.duracao.is_none() && a.editado_em.is_none());
+
+    let c = pasta.caminho("cadeira.json");
+    fs::write(&c, r#"{"glossario": null, "regiaoIgnorar": null, "semestre": null, "cor": null}"#).unwrap();
+    assert_eq!(ler::<CadeiraMeta>(&c).unwrap().valor, CadeiraMeta::default());
+
+    // Um tipo errado (não nulo) continua a ser erro, como no Swift.
+    fs::write(&c, r#"{"glossario": 5}"#).unwrap();
+    assert!(matches!(ler::<CadeiraMeta>(&c), Err(ErroDisco::Json(_))));
 }
 
 #[test]

@@ -124,8 +124,25 @@ mod numero {
     }
 }
 
-fn falso() -> bool {
-    false
+/// Como o `decodeIfPresent(...) ?? valor` do Swift: campo em falta ou `null` vale o que `por_defeito` der.
+mod ou_defeito {
+    use serde::{Deserialize, Deserializer};
+
+    pub fn de<'de, D, T>(de: D, por_defeito: impl FnOnce() -> T) -> Result<T, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        Ok(Option::<T>::deserialize(de)?.unwrap_or_else(por_defeito))
+    }
+}
+
+fn nulo_vazio<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(de: D) -> Result<T, D::Error> {
+    ou_defeito::de(de, T::default)
+}
+
+fn nulo_regiao<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    ou_defeito::de(de, regiao_por_omissao)
 }
 
 // ---------------------------------------------------------------------------
@@ -235,9 +252,9 @@ struct AulaMetaLida {
     duracao: Option<f64>,
     #[serde(default, rename = "modeloWhisper")]
     modelo_whisper: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nulo_vazio")]
     geracoes: Vec<Geracao>,
-    #[serde(default = "falso")]
+    #[serde(default, deserialize_with = "nulo_vazio")]
     revista: bool,
     #[serde(default, rename = "editadoEm", with = "data_iso_opt")]
     editado_em: Option<DateTime<Utc>>,
@@ -317,10 +334,10 @@ fn regiao_por_omissao() -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CadeiraMeta {
     /// Um termo por linha. Pode levar tradução: `autovalor = valor próprio`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nulo_vazio")]
     pub glossario: String,
     /// Texto do `RegiaoIgnorar` ("automatica", "nenhuma", "superiorDireito"…).
-    #[serde(default = "regiao_por_omissao", rename = "regiaoIgnorar")]
+    #[serde(default = "regiao_por_omissao", deserialize_with = "nulo_regiao", rename = "regiaoIgnorar")]
     pub regiao_ignorar: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semestre: Option<Semestre>,
@@ -366,25 +383,61 @@ pub struct CursoMeta {
     pub extra: Extra,
 }
 
-/// Conteúdo de `_recap/definicoes.json`.
+/// Conteúdo de `_recap/definicoes.json`. Como o `init(from:)` do Swift, que lê cada campo com
+/// `decodeIfPresent ?? porDefeito`: um campo em falta (ou `null`) não invalida o ficheiro, vale o por defeito.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DefinicoesPartilhadas {
-    #[serde(rename = "contextoCurso")]
+    #[serde(rename = "contextoCurso", default, deserialize_with = "def_contexto")]
     pub contexto_curso: String,
     /// Texto do `LinguaApontamentos` ("pt-PT", "pt-BR", "es", "en").
-    #[serde(rename = "linguaApontamentos")]
+    #[serde(rename = "linguaApontamentos", default = "def_lingua_valor", deserialize_with = "def_lingua")]
     pub lingua_apontamentos: String,
     /// Texto do `IdiomaAula` ("es", "pt", "en", "fr", "it", "de").
-    #[serde(rename = "idiomaAulas")]
+    #[serde(rename = "idiomaAulas", default = "def_idioma_valor", deserialize_with = "def_idioma")]
     pub idioma_aulas: String,
     /// Texto do `OrganizacaoCurso` ("anoESemestre", "ano", "nenhuma").
+    #[serde(default = "def_organizacao_valor", deserialize_with = "def_organizacao")]
     pub organizacao: String,
-    #[serde(rename = "iniciosPeriodos")]
+    #[serde(rename = "iniciosPeriodos", default = "def_inicios_valor", deserialize_with = "def_inicios")]
     pub inicios_periodos: Vec<i64>,
-    #[serde(rename = "duracaoCurso")]
+    #[serde(rename = "duracaoCurso", default = "def_duracao_valor", deserialize_with = "def_duracao")]
     pub duracao_curso: i64,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn def_contexto<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    ou_defeito::de(de, || DefinicoesPartilhadas::por_defeito().contexto_curso)
+}
+fn def_lingua_valor() -> String {
+    DefinicoesPartilhadas::por_defeito().lingua_apontamentos
+}
+fn def_lingua<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    ou_defeito::de(de, def_lingua_valor)
+}
+fn def_idioma_valor() -> String {
+    DefinicoesPartilhadas::por_defeito().idioma_aulas
+}
+fn def_idioma<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    ou_defeito::de(de, def_idioma_valor)
+}
+fn def_organizacao_valor() -> String {
+    DefinicoesPartilhadas::por_defeito().organizacao
+}
+fn def_organizacao<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    ou_defeito::de(de, def_organizacao_valor)
+}
+fn def_inicios_valor() -> Vec<i64> {
+    DefinicoesPartilhadas::por_defeito().inicios_periodos
+}
+fn def_inicios<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<i64>, D::Error> {
+    ou_defeito::de(de, def_inicios_valor)
+}
+fn def_duracao_valor() -> i64 {
+    DefinicoesPartilhadas::por_defeito().duracao_curso
+}
+fn def_duracao<'de, D: serde::Deserializer<'de>>(de: D) -> Result<i64, D::Error> {
+    ou_defeito::de(de, def_duracao_valor)
 }
 
 impl DefinicoesPartilhadas {
