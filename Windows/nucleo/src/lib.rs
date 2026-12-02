@@ -1,5 +1,18 @@
 //! Núcleo do Recap para Windows: lógica pura, testável em qualquer sistema.
 
+pub mod disco;
+pub mod modelos;
+
+pub use disco::{
+    gravar, gravar_bytes, gravar_bytes_com, juntar_pergunta, ler, ler_perguntas, nome_de_pasta,
+    nome_pasta_aula, pasta_livre, Documento, ErroDisco, PERGUNTAS_JSON,
+};
+pub use modelos::{
+    formatar_duracao, formatar_timestamp, AulaMeta, CadeiraMeta, CitacaoPergunta, CursoMeta,
+    DefinicoesPartilhadas, Geracao, IntervaloNaoPercebi, PerguntaAula, Segmento, Semestre, Slide,
+    Transcricao, VideoRef,
+};
+
 /// Versão do Recap para Windows.
 pub const VERSAO: &str = "0.1.0";
 
