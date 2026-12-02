@@ -4,11 +4,11 @@
 import { erroUi, type Api } from "./api";
 import { chaveDoSemestre, proximaPorRever, semestres } from "./revisao";
 import type {
-  Arranque, Aula, AulaAberta, Cadeira, Cadeiras, Curso, ErroUi, EstadoFila, Job, MotivoFecho, PedidoImportar, Preparacao,
+  Arranque, Aula, AulaAberta, Cadeira, Cadeiras, Caminho, Chave, Curso, ErroUi, EstadoFila, Job, MotivoFecho, PedidoImportar, Preparacao,
   Resultado, Semestre, VideoOferecido, Videos,
 } from "./tipos";
 
-export type Filtro = { tipo: "inicio" | "todas" | "porRever" | "semana" } | { tipo: "cadeira"; chave: string };
+export type Filtro = { tipo: "inicio" | "todas" | "porRever" | "semana" } | { tipo: "cadeira"; chave: Chave };
 
 /** O que se está a preencher ao importar um vídeo. */
 export interface FolhaImportar {
@@ -54,11 +54,11 @@ export interface Estado {
   semestre: string | null;
   filtro: Filtro;
   /** A `chave` da aula aberta. Nada aqui se identifica pelo caminho: o mesmo pode vir escrito de duas maneiras. */
-  selecao: string | null;
+  selecao: Chave | null;
   aberta: AulaAberta | null;
   erroDaAberta: string | null;
   /** Onde ir na aula aberta (um resultado da procura). */
-  destino: { chave: string; tempo: number } | null;
+  destino: { chave: Chave; tempo: number } | null;
   pesquisa: string;
   /** `null` enquanto se procura. */
   resultados: Resultado[] | null;
@@ -196,12 +196,21 @@ export class Loja {
         this.acertarSelecao();
       } catch (e) {
         if (visto !== this.mudancas) continue;
-        this.mudar({ erro: erroUi(e), pronto: true });
+        const erro = erroUi(e);
+        this.mudar({ erro, pronto: true });
+        // Sem a pasta, a lista de há pouco não serve para nada: cada aula dava um erro. Volta toda quando ela voltar.
+        if (erro.codigo === "semPasta") {
+          this.mudar({ cadeiras: null, selecao: null, aberta: null, erroDaAberta: null, destino: null, filtro: { tipo: "inicio" }, pesquisa: "", resultados: null, revista: null });
+        }
         return;
       }
     }
     if (this.e.selecao) await this.lerAula(this.e.selecao);
     if (this.e.pesquisa.trim()) void this.procurar(this.e.pesquisa);
+  }
+
+  semPasta(): boolean {
+    return this.e.erro?.codigo === "semPasta";
   }
 
   async atualizar(): Promise<void> {
@@ -241,7 +250,7 @@ export class Loja {
 
   // Tudo por `chave`.
 
-  aulaDe(chave: string): Aula | undefined {
+  aulaDe(chave: Chave): Aula | undefined {
     for (const c of this.todas()) {
       const a = c.aulas.find((x) => x.chave === chave);
       if (a) return a;
@@ -249,16 +258,16 @@ export class Loja {
     return undefined;
   }
 
-  cadeiraDe(chave: string): Cadeira | undefined {
+  cadeiraDe(chave: Chave): Cadeira | undefined {
     return this.todas().find((c) => c.chave === chave);
   }
 
-  jobDe(chave: string): Job | undefined {
+  jobDe(chave: Chave): Job | undefined {
     return this.e.fila.jobs.find((j) => j.chave === chave);
   }
 
   /** O caminho com que se pede uma aula. */
-  private pastaDe(chave: string): string | null {
+  private pastaDe(chave: Chave): Caminho | null {
     return this.aulaDe(chave)?.pasta ?? this.jobDe(chave)?.pasta ?? null;
   }
 
@@ -269,7 +278,7 @@ export class Loja {
 
   // MARK: A aula aberta
 
-  abrirAula(chave: string, tempo?: number): void {
+  abrirAula(chave: Chave, tempo?: number): void {
     const aula = this.aulaDe(chave);
     const destino = tempo === undefined ? null : { chave, tempo };
     const mesma = chave === this.e.selecao;
@@ -286,7 +295,7 @@ export class Loja {
     void this.lerFila();
   }
 
-  private async lerAula(chave: string): Promise<void> {
+  private async lerAula(chave: Chave): Promise<void> {
     const pasta = this.pastaDe(chave);
     // Já se abriu outra: pedir esta tirava a vez à dela.
     if (!pasta || this.e.selecao !== chave) return;
@@ -305,7 +314,10 @@ export class Loja {
       await f();
       return true;
     } catch (e) {
-      this.mudar({ falha: erroUi(e).mensagem });
+      const { codigo, mensagem } = erroUi(e);
+      this.mudar({ falha: mensagem });
+      // Foi por aqui que se soube: o ecrã todo tem de o dizer.
+      if (codigo === "semPasta") void this.reler();
       return false;
     }
   }
@@ -460,6 +472,7 @@ export class Loja {
   // MARK: Importar
 
   async escolherVideos(): Promise<void> {
+    if (this.semPasta()) return;
     await this.tentar(async () => {
       const v = await this.api.escolherVideos();
       if (v) this.receberVideos(v);
@@ -467,6 +480,10 @@ export class Loja {
   }
 
   receberVideos(v: Videos): void {
+    if (this.semPasta()) {
+      this.mudar({ falha: "A pasta das aulas não está acessível. Quando ela voltar, larga o vídeo outra vez.", arrasto: false });
+      return;
+    }
     const falha = v.ignorados
       ? `Só são aceites vídeos .mp4, .mov, .m4v ou .mkv (${v.ignorados === 1 ? "1 ficheiro ignorado" : `${v.ignorados} ficheiros ignorados`}).`
       : this.e.falha;

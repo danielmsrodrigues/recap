@@ -130,6 +130,13 @@ function janela(loja: Loja): No[] {
 
 function detalhe(loja: Loja): Filho {
   const { e } = loja;
+  if (loja.semPasta()) {
+    return h(
+      "div",
+      { classe: "detalhe", chave: "sem-pasta" },
+      h("div", { role: "alert" }, vazio("pasta", "A pasta das aulas não está acessível", h("p", {}, e.erro!.mensagem), botao("Tentar de novo", { tipo: "principal", ao: () => void loja.atualizar() }))),
+    );
+  }
   if (e.erro) {
     return h(
       "div",
@@ -177,7 +184,7 @@ function avisos(loja: Loja): No {
             tipo: "principal",
             ao: () => {
               loja.mudar({ revista: null });
-              loja.abrirAula(revista.proxima!.pasta);
+              loja.abrirAula(revista.proxima!.chave);
             },
           }),
         botao("Desfazer", { ao: () => void loja.marcarRevista(revista.aula, false) }),

@@ -6,7 +6,7 @@
 //! à vista (`aulas_por_ler`, `meta_por_ler`, `Preferencias::por_ler`) e quem escreve recusa.
 
 use crate::disco::{
-    criar_pasta_livre, criar_pastas, e_ficheiro, existe, filha_equivalente, gravar, ler, listar, nome_de_pasta, nome_pasta_aula,
+    caminho_fs, criar_pasta_livre, criar_pastas, e_ficheiro, existe, filha_equivalente, gravar, ler, listar, nome_de_pasta, nome_pasta_aula,
     remover_pasta_vazia, Documento, Entrada, ErroDisco,
 };
 use crate::modelos::{AulaMeta, CadeiraMeta, CursoMeta, DefinicoesPartilhadas, Extra, Semestre, VideoRef};
@@ -504,7 +504,15 @@ fn pasta_da_cadeira(pasta_curso: &Path, nome: &str) -> Result<PathBuf, ErroDisco
         return Ok(existente);
     }
     let pasta = pasta_curso.join(&nome);
-    criar_pastas(&pasta)?;
-    gravar(&pasta.join(CADEIRA_JSON), &Documento::novo(CadeiraMeta::default()))?;
+    match std::fs::create_dir(caminho_fs(&pasta)) {
+        Ok(()) => {}
+        // Apareceu entretanto (a nuvem, outro programa): é de quem a criou, e o `cadeira.json` também.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(pasta),
+        Err(e) => return Err(ErroDisco::Escrita(e.to_string())),
+    }
+    if let Err(e) = gravar(&pasta.join(CADEIRA_JSON), &Documento::novo(CadeiraMeta::default())) {
+        remover_pasta_vazia(&pasta);
+        return Err(e);
+    }
     Ok(pasta)
 }

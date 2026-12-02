@@ -1,7 +1,7 @@
 // O que as listas mostram a partir das aulas: o que falta rever, a sigla e a cor de cada cadeira (`Revisao.swift`).
 
 import { mesmoDia, nomeDoDia } from "./datas";
-import type { Aula, Cadeira, Semestre } from "./tipos";
+import type { Aula, Cadeira, Chave, Semestre } from "./tipos";
 
 /** A mais recente primeiro; no mesmo momento, a criada por último. */
 export function maisRecentes(aulas: Aula[]): Aula[] {
@@ -16,7 +16,7 @@ export const estaPorRever = (a: Aula): boolean => a.temApontamentos && !a.revist
 export const porRever = (cadeiras: Cadeira[]): Aula[] => todasAsAulas(cadeiras).filter(estaPorRever);
 
 /** Depois de marcar uma como revista: a mais recente das outras. */
-export const proximaPorRever = (chave: string, cadeiras: Cadeira[]): Aula | undefined => porRever(cadeiras).find((a) => a.chave !== chave);
+export const proximaPorRever = (chave: Chave, cadeiras: Cadeira[]): Aula | undefined => porRever(cadeiras).find((a) => a.chave !== chave);
 
 /** As aulas dos últimos 7 dias. */
 export function semana(cadeiras: Cadeira[], agora: Date): Aula[] {

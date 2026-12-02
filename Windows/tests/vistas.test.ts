@@ -155,6 +155,18 @@ describe("por rever e revista", () => {
     expect(q(".aviso-revista")).toBeNull();
   });
 
+  it("proxima_abre_a_aula_seguinte", async () => {
+    await abrir();
+    aulaDaLista("Derivadas").click();
+    await calma();
+    await carregar("Marcar como revista");
+    const seguinte = texto(q(".aviso-revista small")).replace("Próxima: ", "");
+    await carregar("Próxima", q(".aviso-revista")!);
+    expect(texto(q(".detalhe h1"))).toBe(seguinte);
+    expect(todos(".transcricao li").length).toBeGreaterThan(0);
+    expect(q(".aviso-revista")).toBeNull();
+  });
+
   it("sem_nada_por_rever_di_lo", async () => {
     await abrir("revisto");
     expect(texto(q(".detalhe h1"))).toBe("Está tudo revisto.");
@@ -558,6 +570,49 @@ describe("o que não se lê", () => {
     api.reparar();
     await carregar("Tentar de novo");
     expect(aulas().length).toBeGreaterThan(0);
+  });
+
+  it("sem_a_pasta_das_aulas_nao_parece_vazia_nem_deixa_importar_e_volta_sozinha", async () => {
+    await abrir("sem-pasta");
+    expect(texto(q(".detalhe"))).toContain("A pasta das aulas não está acessível");
+    expect(texto(q(".detalhe"))).toContain("C:\\Users\\Ana\\Aulas");
+    expect(document.body.textContent).not.toContain("Começa pela primeira aula");
+    expect(aulas().length).toBe(0);
+    expect(q("#procurar")).toBeNull();
+    expect((botao("Importar vídeo") as HTMLButtonElement).disabled).toBe(true);
+    await tecla("o", document.body, { ctrlKey: true });
+    expect(api.chamadas.some((c) => c.nome === "escolherVideos")).toBe(false);
+    await largar("a.mp4");
+    expect(folha()).toBeNull();
+    expect(texto(q(".aviso-em-baixo"))).toContain("não está acessível");
+    api.reparar();
+    await carregar("Tentar de novo", q(".detalhe")!);
+    expect(aulas().length).toBeGreaterThan(0);
+    expect((botao("Importar vídeo") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("se_a_pasta_sai_a_meio_a_lista_antiga_sai_do_ecra_e_volta_com_ela", async () => {
+    await abrir();
+    aulaDaLista("Derivadas").click();
+    await calma();
+    api.tirarPasta();
+    await calma();
+    expect(aulas().length).toBe(0);
+    expect(texto(q(".detalhe"))).toContain("A pasta das aulas não está acessível");
+    api.reparar();
+    api.mudarPorFora();
+    await calma();
+    expect(aulaDaLista("Derivadas")).toBeTruthy();
+  });
+
+  it("um_pedido_que_da_com_a_pasta_em_falta_mostra_o_mesmo_ecra", async () => {
+    await abrir();
+    aulaDaLista("Derivadas").click();
+    await calma();
+    api.tirarPasta(true);
+    await carregar("Abrir pasta");
+    await calma();
+    expect(texto(q(".detalhe"))).toContain("A pasta das aulas não está acessível");
   });
 
   it("sem_aulas_nenhumas_mostra_por_onde_comecar", async () => {

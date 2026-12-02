@@ -472,6 +472,8 @@ input:focus {
   padding: 8px;
 }
 
+.listas[inert] { opacity: 0.45; }
+
 .barra h2 {
   padding: 16px 12px 4px;
   font-size: 12px;

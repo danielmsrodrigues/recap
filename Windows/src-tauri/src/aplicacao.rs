@@ -16,7 +16,7 @@ use crate::vigia::{dentro_de, Armar, Proprias, Vigia};
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use nucleo::aula::{ler_transcricao, AULA_JSON};
 use nucleo::biblioteca::{alterar_aula, chave_do_caminho, mesmo_caminho};
-use nucleo::disco::{self, caminho_fs, e_ficheiro, e_pasta, gravar, insistir, ler, nome_de_pasta, ErroDisco};
+use nucleo::disco::{self, caminho_fs, e_ficheiro, e_pasta, falta, gravar, insistir, ler, nome_de_pasta, ErroDisco};
 use nucleo::fila::{EstadoJob, Fila, Job};
 use nucleo::modelos::Extra;
 use nucleo::servicos::Servicos;
@@ -167,7 +167,7 @@ impl Aplicacao {
         if !self.pagina_pronta.load(SeqCst) {
             return Fecho::Fechar;
         }
-        let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.erro.as_deref()))));
+        let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.por_guardar))));
         let Some(motivo) = motivo else { return Fecho::Fechar };
         let mut pedido = trancar(&self.fecho_por_ver);
         if pedido.is_some_and(|p| p.elapsed() >= PACIENCIA) {
@@ -200,20 +200,38 @@ impl Aplicacao {
     // MARK: A pasta das aulas
 
     /// Sem definições lidas não se mexe em nada: a pasta podia ser outra.
-    fn biblioteca(&self) -> R<Biblioteca> {
+    fn carregar_definicoes(&self) -> R<()> {
         self.definicoes.carregar().map_err(|e| {
             ErroUi::novo("definicoes", format!("As definições do Recap não se conseguem ler agora ({e}). Tenta daqui a pouco, com F5."))
-        })?;
+        })
+    }
+
+    /// A pasta das aulas, para ler ou escrever. Se ela falta e não é a primeira vez, é um erro: tomá-la por vazia escondia as
+    /// aulas todas, e importar para lá criava outra no lugar dela.
+    fn biblioteca(&self) -> R<Biblioteca> {
+        self.carregar_definicoes()?;
+        let raiz = self.definicoes.raiz();
+        if !e_pasta(&raiz) {
+            let primeira_vez = falta(&raiz) && self.definicoes.usa_a_por_defeito() && !self.definicoes.ja_teve_aulas(&raiz);
+            if !primeira_vez {
+                return Err(ErroUi::novo(
+                    "semPasta",
+                    format!("Não se encontra {}. Se está num disco externo ou numa pasta de rede, liga-o: as aulas voltam a aparecer sozinhas.", raiz.display()),
+                ));
+            }
+        }
+        // Só com a pasta à vista: sem ela, os trabalhos guardados falhavam todos por não encontrarem as aulas.
         if !self.recuperada.swap(true, SeqCst) {
             self.com_fila(|f| drop(f.recuperar()))?;
         }
-        Ok(Biblioteca::abrir(self.definicoes.raiz()))
+        Ok(Biblioteca::abrir(raiz))
     }
 
     pub fn cursos(&self) -> R<Vec<CursoDto>> {
+        self.carregar_definicoes()?;
+        // Antes de ler, para não escapar o que mude entretanto; e mesmo sem a pasta, para se saber quando ela voltar.
+        self.vigia.vigiar(&self.definicoes.raiz());
         let b = self.biblioteca()?;
-        // Antes de ler, para não escapar o que mude entretanto.
-        self.vigia.vigiar(b.raiz());
         let cursos = b.cursos().map_err(|e| do_disco("Não foi possível ler a pasta das aulas", e))?;
         Ok(cursos.into_iter().map(CursoDto::de).collect())
     }
@@ -221,6 +239,9 @@ impl Aplicacao {
     pub fn cadeiras(&self, curso: &str) -> R<CadeirasDto> {
         let b = self.biblioteca()?;
         let cadeiras = b.cadeiras(curso).map_err(|e| do_disco("Não foi possível ler as cadeiras", e))?;
+        if !cadeiras.is_empty() {
+            self.definicoes.lembrar_que_tem_aulas(b.raiz());
+        }
         Ok(CadeirasDto::de(curso, cadeiras, &b.preferencias(curso)))
     }
 
@@ -410,6 +431,7 @@ impl Aplicacao {
             nova.iter().for_each(|p| desfazer_cadeira(p));
             do_disco("Não foi possível criar a aula", e)
         })?;
+        self.definicoes.lembrar_que_tem_aulas(b.raiz());
         self.proprias.registar(&pasta);
         if let Some(da_cadeira) = pasta.parent() {
             self.proprias.registar_pasta(da_cadeira);
@@ -520,7 +542,7 @@ impl Aplicacao {
     /// O que falta para transcrever e gerar. Com `verificar`, corre também o `claude --version` (até 10 s) e, se estiver
     /// tudo bem com ele, retomam-se os apontamentos que o esperavam.
     pub fn preparacao(&self, verificar: bool) -> R<PreparacaoDto> {
-        self.biblioteca()?;
+        self.carregar_definicoes()?;
         let d = self.definicoes.atuais();
         let claude = self.preparar_claude(&d.caminho_claude, d.pela_api(), verificar);
         if verificar && claude.pronto && self.com_fila(|f| f.pausa())?.is_some() {
@@ -577,7 +599,7 @@ impl Aplicacao {
     }
 
     pub fn modelo_descarregar(self: &Arc<Self>) -> R<()> {
-        self.biblioteca()?;
+        self.carregar_definicoes()?;
         let eu = Arc::downgrade(self);
         self.descargas.comecar(self.escolha.atual(), move |modelo| {
             if let Some(eu) = eu.upgrade() {
@@ -607,11 +629,11 @@ fn passar_avisos(sinais: Receiver<()>, app: Weak<Aplicacao>, avisar: &(dyn Fn(Av
     }
 }
 
-/// Porque é que se deve perguntar antes de fechar, se for caso disso, pelo estado e pelo erro de cada trabalho.
-pub fn motivo_de<'a>(jobs: impl Iterator<Item = (EstadoJob, Option<&'a str>)>) -> Option<&'static str> {
+/// Porque é que se deve perguntar antes de fechar, se for caso disso, pelo estado de cada trabalho e se tem o que guardar.
+pub fn motivo_de(jobs: impl Iterator<Item = (EstadoJob, bool)>) -> Option<&'static str> {
     let mut motivo = None;
-    for (estado, erro) in jobs {
-        if por_guardar(estado, erro) {
+    for (estado, por_guardar) in jobs {
+        if por_guardar {
             return Some("porGuardar");
         }
         if estado == EstadoJob::ACorrer {

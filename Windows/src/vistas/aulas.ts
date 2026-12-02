@@ -21,6 +21,8 @@ export function aulasDoFiltro(loja: Loja): Aula[] {
 
 export function colunaDasAulas(loja: Loja): No {
   const { e } = loja;
+  // Uma coluna vazia, sem contas nem procura: não é que não haja aulas, é que não se veem.
+  if (loja.semPasta()) return h("section", { classe: "lista", "aria-label": "Aulas" });
   const cadeira = e.filtro.tipo === "cadeira" ? loja.cadeiraDe(e.filtro.chave) : undefined;
   const aulas = aulasDoFiltro(loja);
   const faltam = aulas.filter(estaPorRever).length;
@@ -84,9 +86,9 @@ function listaDeAulas(loja: Loja, aulas: Aula[], comDias: boolean): No {
     const para = ev.key === "Enter" || ev.key === " " ? i : andar(ev.key, i, opcoes.length);
     if (para === null || para < 0) return;
     ev.preventDefault();
-    const { chave } = opcoes[para].dataset;
+    const aula = aulas.find((a) => a.chave === opcoes[para].dataset.chave);
     opcoes[para].focus();
-    if (chave) loja.abrirAula(chave);
+    if (aula) loja.abrirAula(aula.chave);
   };
   return h(
     "div",

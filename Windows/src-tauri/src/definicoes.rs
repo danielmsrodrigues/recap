@@ -4,11 +4,12 @@
 //! Só a app escreve este ficheiro e só há uma app aberta, por isso fica em memória depois de lido. Enquanto existir e não
 //! se conseguir ler, não há definições: trabalhar com as de recurso era usar a pasta errada.
 
+use nucleo::biblioteca::mesmo_caminho;
 use nucleo::disco::{criar_pastas, falta, gravar, insistir, ler, Documento, ErroDisco};
 use nucleo::{Esforco, ModeloWhisper};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Os textos desconhecidos (de uma versão mais nova) não se perdem: só contam como o valor por defeito.
@@ -25,6 +26,8 @@ pub struct Definicoes {
     pub modelo_whisper: String,
     /// A pasta das aulas, com todos os cursos. Vazio = `%USERPROFILE%\Aulas`.
     pub pasta_aulas: String,
+    /// A última pasta das aulas em que se viram cadeiras. Se ela faltar, não é uma primeira vez: é um disco que saiu.
+    pub pasta_com_aulas: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -38,6 +41,7 @@ impl Default for Definicoes {
             esforco: Esforco::default().como_texto().into(),
             modelo_whisper: String::new(),
             pasta_aulas: String::new(),
+            pasta_com_aulas: String::new(),
             extra: Map::new(),
         }
     }
@@ -143,6 +147,23 @@ impl DefinicoesGuardadas {
         } else {
             // Sempre escrito da mesma maneira (`C:/Aulas/` é `C:\\Aulas`): é pelo caminho que a interface reconhece uma aula.
             PathBuf::from(pasta).components().collect()
+        }
+    }
+
+    /// Ninguém escolheu outra pasta das aulas.
+    pub fn usa_a_por_defeito(&self) -> bool {
+        mesmo_caminho(&self.raiz(), &self.raiz_por_defeito)
+    }
+
+    pub fn ja_teve_aulas(&self, raiz: &Path) -> bool {
+        let vista = self.atuais().pasta_com_aulas;
+        !vista.is_empty() && mesmo_caminho(Path::new(&vista), raiz)
+    }
+
+    /// Viram-se cadeiras nesta pasta. Não se conseguir gravar isto não estraga nada: fica para a próxima leitura.
+    pub fn lembrar_que_tem_aulas(&self, raiz: &Path) {
+        if !self.ja_teve_aulas(raiz) {
+            let _ = self.alterar(|d| d.pasta_com_aulas = raiz.to_string_lossy().into_owned());
         }
     }
 

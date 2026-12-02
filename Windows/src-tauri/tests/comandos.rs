@@ -758,11 +758,97 @@ fn com_uma_aula_a_meio_pergunta_antes_de_fechar_e_ela_continua_ao_reabrir() {
 #[test]
 fn com_trabalho_por_gravar_tambem_pergunta() {
     use nucleo::EstadoJob::*;
-    let motivo = |jobs: &[(nucleo::EstadoJob, Option<&str>)]| recap_lib::aplicacao::motivo_de(jobs.iter().copied());
-    assert_eq!(motivo(&[(Falhou, Some("X. A transcrição não se perdeu: …"))]), Some("porGuardar"));
-    assert_eq!(motivo(&[(ACorrer, None), (Falhou, Some("X. Os apontamentos novos não se perderam: …"))]), Some("porGuardar"));
-    assert_eq!(motivo(&[(Falhou, Some("Sem rede.")), (EmEspera, None), (Concluido, None)]), None);
-    assert_eq!(motivo(&[(ACorrer, None)]), Some("aProcessar"));
+    let motivo = |jobs: &[(nucleo::EstadoJob, bool)]| recap_lib::aplicacao::motivo_de(jobs.iter().copied());
+    assert_eq!(motivo(&[(ACorrer, false), (Falhou, true)]), Some("porGuardar"));
+    assert_eq!(motivo(&[(Falhou, false), (EmEspera, false), (Concluido, false)]), None);
+    assert_eq!(motivo(&[(ACorrer, false)]), Some("aProcessar"));
+
+    let b = banco();
+    let v = b.oferecer("aula.mp4");
+    let aula = Arc::new(Mutex::new(PathBuf::new()));
+    let (raiz, dela) = (b.raiz.clone(), aula.clone());
+    b.servicos.passo(move |_, _| {
+        let a = raiz.join("Cálculo/2026-11-03_Aula 1");
+        fs::create_dir_all(a.join("transcricao.txt/ocupado")).unwrap();
+        *dela.lock().unwrap() = a;
+        Ok(vec![comum::servicos_fingidos::seg(0.0, 1.0, "Horas.")])
+    });
+    let feita = b.app.importar_video(b.pedido(&v, "Cálculo")).unwrap();
+    ate("falhar a gravar", || b.job_da(&feita.pasta).estado == "falhou");
+    assert!(b.job_da(&feita.pasta).por_guardar);
+    b.app.arranque();
+    assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("porGuardar"));
+}
+
+// ---------------------------------------------------------------------------
+// A pasta das aulas em falta
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uma_pasta_que_ja_teve_aulas_e_desapareceu_nao_e_uma_biblioteca_vazia() {
+    let b = banco();
+    b.aula("Álgebra", "2026-10-01_Aula 1", "Aula 1", dia(2026, 10, 1));
+    b.app.cursos().unwrap();
+    assert_eq!(b.app.cadeiras("").unwrap().cadeiras.len(), 1);
+    let fora = b.pasta.caminho("Fora");
+    fs::rename(&b.raiz, &fora).unwrap();
+
+    let e = b.app.cursos().unwrap_err();
+    assert_eq!(e.codigo, "semPasta");
+    assert!(e.mensagem.contains(&s(&b.raiz)), "{e:?}");
+    assert_eq!(b.app.cadeiras("").unwrap_err().codigo, "semPasta");
+    let v = b.oferecer("aula.mp4");
+    assert_eq!(b.app.importar_video(b.pedido(&v, "Cálculo")).unwrap_err().codigo, "semPasta");
+    let nova = PedidoAula { curso: "".into(), cadeira: "X".into(), nova: true, idioma: Some("pt".into()), titulo: "A".into(), data: "2026-11-03".into() };
+    assert_eq!(b.app.criar_aula(nova).unwrap_err().codigo, "semPasta");
+    // Preparar o Recap não precisa dela, e nada a volta a criar.
+    b.app.preparacao(false).unwrap();
+    assert!(!b.raiz.exists());
+
+    // Ao reabrir o Recap sabe-se na mesma que havia aulas.
+    let d = DefinicoesGuardadas::nova(b.pasta.caminho("Recap/definicoes.json"), b.raiz.clone());
+    assert!(d.ja_teve_aulas(&b.raiz) && !d.ja_teve_aulas(&fora));
+
+    // Volta sozinha, sem ninguém carregar em nada.
+    b.avisos.lock().unwrap().clear();
+    fs::rename(&fora, &b.raiz).unwrap();
+    ate("a vigia avisar que voltou", || b.avisos.lock().unwrap().contains(&Aviso::PastaMudou));
+    b.app.cursos().unwrap();
+    assert_eq!(b.app.cadeiras("").unwrap().cadeiras.len(), 1);
+}
+
+#[test]
+fn a_pasta_por_defeito_que_nunca_existiu_e_a_primeira_vez_e_uma_escolhida_nao() {
+    let b = banco();
+    fs::remove_dir(&b.raiz).unwrap();
+    assert!(b.app.cadeiras("").unwrap().cadeiras.is_empty());
+    assert!(!b.raiz.exists(), "ver não cria");
+    b.app.importar_video(b.pedido(&b.oferecer("aula.mp4"), "Cálculo")).unwrap();
+    assert!(b.raiz.join("Cálculo").exists());
+
+    let b = banco();
+    escrever(&b.pasta.caminho("Recap/definicoes.json"), &serde_json::json!({ "pastaAulas": s(&b.pasta.caminho("Disco/Aulas")) }).to_string());
+    assert_eq!(b.app.cursos().unwrap_err().codigo, "semPasta");
+    assert!(!b.pasta.caminho("Disco").exists());
+}
+
+#[test]
+fn sem_a_pasta_a_fila_guardada_espera_por_ela() {
+    let b = banco();
+    let a = b.aula("Álgebra", "2026-10-01_Aula 1", "Aula 1", dia(2026, 10, 1));
+    let v = b.video("aula.mp4");
+    let guardado = serde_json::json!({ "jobs": [{
+        "id": "90e0ea63-d059-4e4f-a871-630f52cb26c6", "pastaAula": s(&a), "titulo": "Aula 1", "video": s(&v), "gerarApontamentos": false,
+        "soApontamentos": false, "estado": "emEspera", "erro": null, "etapaFalhada": null, "ultimaGeracao": null, "apontamentosAntes": null }] });
+    escrever(&b.pasta.caminho("Recap/fila.json"), &guardado.to_string());
+    escrever(&b.pasta.caminho("Recap/definicoes.json"), &serde_json::json!({ "pastaComAulas": s(&b.raiz) }).to_string());
+    let fora = b.pasta.caminho("Fora");
+    fs::rename(&b.raiz, &fora).unwrap();
+    b.app.arrancar();
+    assert!(b.app.fila_estado(None).unwrap().jobs.is_empty());
+    fs::rename(&fora, &b.raiz).unwrap();
+    b.app.cursos().unwrap();
+    ate("transcrever o que esperava", || b.job_da(&s(&a)).estado == "concluido");
 }
 
 #[test]

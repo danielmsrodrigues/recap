@@ -1,7 +1,7 @@
 // Tudo o que a interface pede ao Recap: uma função por comando. Na app é o Tauri; num browser (`npm run dev`), o simulado.
 
 import type {
-  Arranque, AulaAberta, Cadeiras, Curso, ErroUi, EstadoFila, Importada, MotivoFecho, PedidoAula, PedidoImportar, Preparacao,
+  Arranque, AulaAberta, Cadeiras, Caminho, Curso, ErroUi, EstadoFila, Importada, MotivoFecho, PedidoAula, PedidoImportar, Preparacao,
   Resultado, Videos,
 } from "./tipos";
 
@@ -24,22 +24,22 @@ export interface Api {
   cursos(): Promise<Curso[]>;
   cadeiras(curso: string): Promise<Cadeiras>;
   atualizar(): Promise<void>;
-  aula(pasta: string): Promise<AulaAberta>;
-  marcarRevista(aula: string, revista: boolean): Promise<void>;
-  mostrarPasta(pasta: string): Promise<void>;
+  aula(pasta: Caminho): Promise<AulaAberta>;
+  marcarRevista(aula: Caminho, revista: boolean): Promise<void>;
+  mostrarPasta(pasta: Caminho): Promise<void>;
   procurar(curso: string, termo: string): Promise<Resultado[]>;
 
-  criarAula(pedido: PedidoAula): Promise<string>;
+  criarAula(pedido: PedidoAula): Promise<Caminho>;
   /** Abre a janela do sistema; `null` se a pessoa desistiu. */
   escolherVideos(): Promise<Videos | null>;
   importarVideo(pedido: PedidoImportar): Promise<Importada>;
   /** Abre a janela do sistema; `false` se a pessoa desistiu. */
-  localizarVideo(aula: string): Promise<boolean>;
+  localizarVideo(aula: Caminho): Promise<boolean>;
 
-  gerarApontamentos(aula: string): Promise<void>;
-  transcrever(aula: string, gerar: boolean): Promise<void>;
+  gerarApontamentos(aula: Caminho): Promise<void>;
+  transcrever(aula: Caminho, gerar: boolean): Promise<void>;
   /** `aula`: a que está aberta, para vir o texto que lhe está a chegar. */
-  filaEstado(aula: string | null): Promise<EstadoFila>;
+  filaEstado(aula: Caminho | null): Promise<EstadoFila>;
   filaCancelar(id: string): Promise<void>;
   filaRepetir(id: string): Promise<void>;
   filaRemover(id: string): Promise<void>;

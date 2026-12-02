@@ -92,6 +92,8 @@ enum Sinal {
     Perdida(u64),
     /// Passar a vigiar esta pasta, e responder se ficou.
     Vigiar(PathBuf, Sender<bool>),
+    /// A `Vigia` largou-se: a thread acaba. (O canal não se fecha sozinho: os ouvidos do sistema também têm a ponta dele.)
+    Acabar,
     /// Largar a de agora; a próxima vez que se pedir põe-se outra.
     Refazer,
 }
@@ -162,7 +164,7 @@ impl Vigia {
         let (para_ouvir, p) = (sinais.clone(), proprias.clone());
         // Sem thread não há avisos; a app continua.
         let _ = std::thread::Builder::new().name("recap-vigia".into()).spawn(move || {
-            Vigilante { armar, sinais: para_ouvir, proprias: p, da_fila, mudou, quer: None, vigia: None, numero: 0, posta_em: Instant::now(), espera: TENTAR }.trabalhar(recebidos)
+            Vigilante { armar, sinais: para_ouvir, proprias: p, da_fila, mudou, quer: None, vigia: None, numero: 0, posta_em: Instant::now(), espera: TENTAR, proxima: Instant::now() }.trabalhar(recebidos)
         });
         Vigia { proprias, sinais }
     }
@@ -179,9 +181,15 @@ impl Vigia {
         espera.recv_timeout(RESPONDER).unwrap_or(false)
     }
 
-    /// Para o F5: a próxima vez que se pedir, põe-se uma vigia nova.
+    /// Para o F5: a próxima vez que se pedir, põe-se uma vigia nova, sem esperar pela altura de voltar a tentar.
     pub fn refazer(&self) {
         let _ = self.sinais.send(Sinal::Refazer);
+    }
+}
+
+impl Drop for Vigia {
+    fn drop(&mut self) {
+        let _ = self.sinais.send(Sinal::Acabar);
     }
 }
 
@@ -210,6 +218,8 @@ struct Vigilante {
     posta_em: Instant,
     /// Entre tentativas. Cresce se a vigia se perder logo a seguir a pôr-se.
     espera: Duration,
+    /// Antes disto não se volta a tentar, peça quem pedir: a página relê a cada aviso, e reler pede a vigia outra vez.
+    proxima: Instant,
 }
 
 impl Vigilante {
@@ -217,7 +227,7 @@ impl Vigilante {
         loop {
             // Sem nada a perder nem a recuperar, dorme.
             let primeiro = if self.quer.is_some() && self.vigia.is_none() {
-                match recebidos.recv_timeout(self.espera) {
+                match recebidos.recv_timeout(self.proxima.saturating_duration_since(Instant::now())) {
                     Ok(s) => s,
                     Err(RecvTimeoutError::Timeout) => {
                         if self.por() {
@@ -231,12 +241,16 @@ impl Vigilante {
                 let Ok(s) = recebidos.recv() else { return };
                 s
             };
+            if matches!(primeiro, Sinal::Acabar) {
+                return;
+            }
             let inicio = Instant::now();
             let mut mudados = HashSet::new();
             let mut conta = self.tratar(primeiro, &mut mudados);
             // Um recado sem mudanças não tem por que esperar por mais.
             while (conta || !mudados.is_empty()) && inicio.elapsed() < MAXIMO {
                 match recebidos.recv_timeout(SOSSEGO) {
+                    Ok(Sinal::Acabar) => return,
                     Ok(s) => conta |= self.tratar(s, &mut mudados),
                     Err(RecvTimeoutError::Timeout) => break,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -261,22 +275,26 @@ impl Vigilante {
             Sinal::Perdida(n) if n == self.numero && self.vigia.is_some() => {
                 self.vigia = None;
                 self.espera = if self.posta_em.elapsed() < DUROU_POUCO { (self.espera * 2).min(TENTAR_MAXIMO) } else { TENTAR };
+                self.proxima = Instant::now() + self.espera;
                 true
             }
-            Sinal::Perdida(_) => false,
+            Sinal::Perdida(_) | Sinal::Acabar => false,
             Sinal::Vigiar(raiz, resposta) => {
                 let a_mesma = self.quer.as_ref().is_some_and(|q| mesmo_caminho(q, &raiz));
                 let ja = a_mesma && self.vigia.is_some();
                 if !a_mesma {
                     self.quer = Some(raiz);
                     self.espera = TENTAR;
+                    self.proxima = Instant::now();
                 }
-                let posta = ja || self.por();
+                let posta = ja || (Instant::now() >= self.proxima && self.por());
                 // Quem pediu já se cansou de esperar e leu a pasta sem vigia: o que mudou entretanto, só relendo.
                 resposta.send(posta).is_err() && posta && !ja
             }
             Sinal::Refazer => {
                 self.vigia = None;
+                self.espera = TENTAR;
+                self.proxima = Instant::now();
                 false
             }
         }
@@ -290,6 +308,7 @@ impl Vigilante {
         let ouvido = Ouvido { sinais: self.sinais.clone(), raiz: chave_do_caminho(raiz), numero: self.numero };
         self.vigia = (self.armar)(raiz, ouvido);
         self.posta_em = Instant::now();
+        self.proxima = self.posta_em + self.espera;
         self.vigia.is_some()
     }
 }

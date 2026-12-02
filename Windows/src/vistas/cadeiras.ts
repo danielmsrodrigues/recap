@@ -59,7 +59,7 @@ export function barraLateral(loja: Loja): No {
       }),
     h(
       "div",
-      { classe: "listas", ao: { keydown: tecla } },
+      { classe: "listas", inert: loja.semPasta(), ao: { keydown: tecla } },
       lista("inicio", "casa", "Início", null),
       lista("todas", "lista", "Todas as aulas", todasAsAulas(cadeiras).length),
       lista("porRever", "alvo", "Por rever", porRever(cadeiras).length),
@@ -89,7 +89,7 @@ export function barraLateral(loja: Loja): No {
       h(
         "div",
         { classe: "acoes" },
-        botao("Importar vídeo", { tipo: "principal", icone: "mais", ao: () => void loja.escolherVideos(), props: { title: "Importar vídeo (Ctrl+O)" } }),
+        botao("Importar vídeo", { tipo: "principal", icone: "mais", inativo: loja.semPasta(), ao: () => void loja.escolherVideos(), props: { title: "Importar vídeo (Ctrl+O)" } }),
         botaoIcone("ajustes", "Preparar o Recap (Ctrl+,)", () => loja.abrirPreparar()),
       ),
     ),

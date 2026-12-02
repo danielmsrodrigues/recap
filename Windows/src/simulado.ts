@@ -3,7 +3,7 @@
 
 import type { Api, Eventos } from "./api";
 import type {
-  Arranque, Aula, AulaAberta, Cadeira, Curso, ErroUi, Etapa, Job, PedidoAula, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
+  Arranque, Aula, AulaAberta, Cadeira, Caminho, Chave, Curso, ErroUi, Etapa, Job, PedidoAula, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
 } from "./tipos";
 
 export const CASOS = [
@@ -29,6 +29,7 @@ export const CASOS = [
   { id: "sem-modelo", nome: "Preparar o Recap: falta só o modelo, com uma transferência a meio" },
   { id: "modelo-erro", nome: "Preparar o Recap: a transferência do modelo falhou" },
   { id: "erro", nome: "A pasta das aulas não se lê" },
+  { id: "sem-pasta", nome: "A pasta das aulas não está acessível (um disco que saiu)" },
   { id: "fecho", nome: "A pergunta ao fechar com uma aula a meio" },
 ] as const;
 
@@ -46,6 +47,8 @@ export interface Simulado extends Api {
   acabar(avisos?: string[]): void;
   mudarPorFora(): void;
   reparar(): void;
+  /** A pasta das aulas deixa de estar acessível; `calada`: sem a vigia avisar. */
+  tirarPasta(calada?: boolean): void;
   instalarClaude(comSessao: boolean): void;
   pedirFecho(motivo: Eventos["fecho-pedido"]): void;
 }
@@ -102,7 +105,8 @@ interface Detalhe {
 }
 
 /** Como `chave_do_caminho` no Rust. */
-const chaveDe = (pasta: string) => pasta.normalize("NFC").toLowerCase().replaceAll("/", "\\");
+const chaveDe = (pasta: string) => pasta.normalize("NFC").toLowerCase().replaceAll("/", "\\") as Chave;
+const emCaminho = (...partes: string[]) => partes.join("\\") as Caminho;
 
 export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Date; cores?: Arranque["cores"] } = {}): Simulado {
   const agora = opcoes.agora ?? new Date();
@@ -119,7 +123,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   // MARK: As aulas
 
   const aula = (cadeira: string, n: number, tema: string, dias: number, extra: Partial<Aula> = {}, d: Detalhe = {}): Aula => {
-    const pasta = `${RAIZ}\\${cadeira}\\${ha(dias).slice(0, 10)}_${tema || `Aula ${n}`}`;
+    const pasta = emCaminho(RAIZ, cadeira, `${ha(dias).slice(0, 10)}_${tema || `Aula ${n}`}`);
     detalhes.set(pasta, d);
     return {
       pasta, chave: chaveDe(pasta), cadeira, titulo: tema ? `Aula ${n} · ${tema}` : `Aula ${n}`, tema: tema || `Aula ${n}`, numero: n, data: ha(dias), criadaEm: ha(dias, 18),
@@ -127,7 +131,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     };
   };
   const cadeira = (nome: string, aulas: Aula[], extra: Partial<Cadeira> = {}): Cadeira => ({
-    nome, pasta: `${RAIZ}\\${nome}`, chave: chaveDe(`${RAIZ}\\${nome}`), idioma: "pt", cor: null, semestre: SEM2, temGuia: false, porLer: null, aulas, aulasPorLer: [],
+    nome, pasta: emCaminho(RAIZ, nome), chave: chaveDe(emCaminho(RAIZ, nome)), idioma: "pt", cor: null, semestre: SEM2, temGuia: false, porLer: null, aulas, aulasPorLer: [],
     proximoTitulo: `Aula ${aulas.length + 1}`, ...extra,
   });
   const video = (nome: string, existe = true) => ({ nome, caminho: `D:\\Gravações\\${nome}`, existe });
@@ -159,7 +163,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     cadeira(
       "Física",
       [aula("Física", 2, "Ondas", 8, {}, { porLer: "Esta aula já tem uma transcrição, mas não se consegue ler o ficheiro transcricao.json (o ficheiro está em uso). Se está a chegar da nuvem, tenta daqui a pouco; se está estragado, apaga-o para transcrever de novo." }), aula("Física", 1, "Cinemática", 15, { revista: true })],
-      { aulasPorLer: [{ pasta: `${RAIZ}\\Física\\2026-11-20_Aula 3`, nome: "2026-11-20_Aula 3", erro: "não se consegue ler o ficheiro: o acesso foi negado" }] },
+      { aulasPorLer: [{ pasta: emCaminho(RAIZ, "Física", "2026-11-20_Aula 3"), nome: "2026-11-20_Aula 3", erro: "não se consegue ler o ficheiro: o acesso foi negado" }] },
     );
   const estruturas = () =>
     cadeira(
@@ -176,6 +180,10 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   const daRaiz = () => porCurso.get("")!;
   let preferenciasPorLer: string | null = null;
   let estragada = caso === "erro";
+  let semPasta = caso === "sem-pasta";
+  const precisaDaPasta = new Set<keyof Api>([
+    "cursos", "cadeiras", "aula", "marcarRevista", "mostrarPasta", "procurar", "criarAula", "importarVideo", "localizarVideo", "gerarApontamentos", "transcrever",
+  ]);
   let avisosDoRecap: string[] = [];
 
   // MARK: A fila
@@ -231,7 +239,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     }
     case "por-ler":
       daRaiz().push(fisica(), cadeira("Química", [], { porLer: "não se consegue ler o ficheiro: o acesso foi negado" }));
-      jobs = [job({ pasta: `${RAIZ}\\Física\\2026-11-20_Aula 3`, titulo: "Aula 3" }, "falhou", { erro: "Não foi possível ler esta aula: não se consegue ler o ficheiro: o acesso foi negado.", etapas: etapas({ fase: "falhou" }, {}, {}) })];
+      jobs = [job({ pasta: emCaminho(RAIZ, "Física", "2026-11-20_Aula 3"), titulo: "Aula 3" }, "falhou", { erro: "Não foi possível ler esta aula: não se consegue ler o ficheiro: o acesso foi negado.", etapas: etapas({ fase: "falhou" }, {}, {}) })];
       preferenciasPorLer = "não se consegue ler o ficheiro: está em uso";
       break;
     case "a-transcrever":
@@ -283,7 +291,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       break;
     case "caminhos": {
       const a = encontrar("Derivadas");
-      jobs = [job({ ...a, pasta: a.pasta.normalize("NFD").toUpperCase() }, "aCorrer", { soApontamentos: true, texto: APONTAMENTOS.slice(0, 200), etapas: etapas(saltadas, saltadas, { fase: "emCurso" }) })];
+      jobs = [job({ ...a, pasta: emCaminho(a.pasta.normalize("NFD").toUpperCase()) }, "aCorrer", { soApontamentos: true, texto: APONTAMENTOS.slice(0, 200), etapas: etapas(saltadas, saltadas, { fase: "emCurso" }) })];
       break;
     }
     case "guia":
@@ -299,7 +307,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
           aula(nome, 12, "Introdução à microeconomia: oferta, procura, elasticidade e equilíbrio de mercado em concorrência perfeita", 0, { temPdfs: true }),
           aula(nome, 11, "<img src=x onerror=alert(1)><b>negrito</b>", 4, { temApontamentos: false }),
           aula(nome, 10, "Semespaçosnenhunsnumtítuloquenuncamaisacabaenãotemondepartir", 5, { revista: true }),
-        ], { temGuia: true, aulasPorLer: [{ pasta: `${RAIZ}\\x\\y`, nome: "2026-11-20_Umapastacomumnomeenormesemespaçosnenhuns", erro: "não se consegue ler o ficheiro: o acesso foi negado" }] }),
+        ], { temGuia: true, aulasPorLer: [{ pasta: emCaminho(RAIZ, "x", "y"), nome: "2026-11-20_Umapastacomumnomeenormesemespaçosnenhuns", erro: "não se consegue ler o ficheiro: o acesso foi negado" }] }),
       );
       jobs = [job(encontrar("Introdução"), "falhou", { erro: `Não foi possível ler o áudio do vídeo: ${"C:\\Pasta\\".repeat(14)}aula.mp4`, etapas: etapas({ fase: "falhou" }, {}, {}) })];
       break;
@@ -407,6 +415,9 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       falhas.delete(nome);
       return Promise.reject(falha);
     }
+    if (semPasta && precisaDaPasta.has(nome)) {
+      return Promise.reject({ codigo: "semPasta", mensagem: `Não se encontra ${RAIZ}. Se está num disco externo ou numa pasta de rede, liga-o: as aulas voltam a aparecer sozinhas.` });
+    }
     try {
       // Cópias: a interface nunca vê o estado de cá a mudar.
       const resposta = structuredClone(f());
@@ -431,7 +442,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       throw { codigo: "disco", mensagem: "Não foi possível criar a aula: não se conseguiu gravar o ficheiro: o disco está cheio." };
     }
     const a = aula(p.cadeira, c.aulas.length + 1, "", 0, { titulo: p.titulo, tema: p.titulo, temTranscricao: false, temApontamentos: false, duracao: null, data: `${p.data}T12:00:00Z` }, { video: doVideo ? video(doVideo) : undefined });
-    a.pasta = `${c.pasta}\\${p.data}_${p.titulo}`;
+    a.pasta = emCaminho(c.pasta, `${p.data}_${p.titulo}`);
     a.chave = chaveDe(a.pasta);
     detalhes.set(a.pasta, { video: doVideo ? video(doVideo) : undefined });
     c.aulas = [a, ...c.aulas].sort((x, y) => y.data.localeCompare(x.data));
@@ -467,7 +478,11 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       c.aulas = [aula(c.nome, c.aulas.length + 1, "Chegou da nuvem", 0), ...c.aulas];
       emitir("pasta-mudou", null);
     },
-    reparar: () => void (estragada = false),
+    reparar: () => void (estragada = semPasta = false),
+    tirarPasta(calada = false) {
+      semPasta = true;
+      if (!calada) emitir("pasta-mudou", null);
+    },
     instalarClaude(comSessao) {
       paradoAoVerificar = false;
       Object.assign(preparacao.claude, { instalado: true, sessao: comSessao, pronto: comSessao, erro: null });

@@ -1,5 +1,12 @@
 // O que vem do Rust (`src-tauri/src/dto.rs`), campo por campo.
 
+/**
+ * Uma pasta tem duas formas, e o compilador não deixa usar uma no lugar da outra: o `Caminho` é o que se manda ao Recap; a
+ * `Chave` é a que se compara e identifica a aula ou a cadeira na página. Só o Recap (e o simulado) as faz.
+ */
+export type Caminho = string & { readonly __tipo: "caminho" };
+export type Chave = string & { readonly __tipo: "chave" };
+
 export interface ErroUi {
   codigo: string;
   mensagem: string;
@@ -36,8 +43,8 @@ export interface Cadeiras {
 
 export interface Cadeira {
   nome: string;
-  pasta: string;
-  chave: string;
+  pasta: Caminho;
+  chave: Chave;
   idioma: string;
   cor: number | null;
   semestre: Semestre;
@@ -50,16 +57,16 @@ export interface Cadeira {
 }
 
 export interface AulaPorLer {
-  pasta: string;
+  pasta: Caminho;
   nome: string;
   erro: string;
 }
 
 export interface Aula {
   /** O caminho da pasta, para os pedidos. */
-  pasta: string;
+  pasta: Caminho;
   /** O mesmo caminho na forma em que se compara: duas chaves iguais são a mesma pasta. Os caminhos nunca se comparam. */
-  chave: string;
+  chave: Chave;
   cadeira: string;
   titulo: string;
   tema: string;
@@ -74,7 +81,7 @@ export interface Aula {
 }
 
 export interface AulaAberta {
-  pasta: string;
+  pasta: Caminho;
   video: { nome: string; caminho: string; existe: boolean } | null;
   transcricao: Transcricao | null;
   transcricaoPorLer: string | null;
@@ -125,14 +132,14 @@ export interface PedidoImportar extends PedidoAula {
 }
 
 export interface Importada {
-  pasta: string;
-  chave: string;
+  pasta: Caminho;
+  chave: Chave;
   cadeira: string;
 }
 
 export interface Resultado {
-  pasta: string;
-  chave: string;
+  pasta: Caminho;
+  chave: Chave;
   titulo: string;
   cadeira: string;
   origem: "titulo" | "apontamentos" | "transcricao";
@@ -151,9 +158,9 @@ export type Fase = "pendente" | "emCurso" | "concluida" | "saltada" | "falhou";
 
 export interface Job {
   id: string;
-  pasta: string;
+  pasta: Caminho;
   /** A da aula (ver `Aula.chave`). */
-  chave: string;
+  chave: Chave;
   /** O curso da aula; `null` se já não está na pasta das aulas. */
   curso: string | null;
   titulo: string;

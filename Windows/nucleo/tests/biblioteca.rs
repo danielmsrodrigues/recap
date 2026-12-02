@@ -499,6 +499,27 @@ fn criar_aula_num_curso_novo_fica_la_dentro() {
     assert!(b.cadeiras("").unwrap().is_empty());
 }
 
+/// A pasta cabe no tamanho máximo de um caminho, o `cadeira.json` já não: a pasta acabada de criar não pode ficar, senão
+/// aparecia uma cadeira vazia, e insistir já não lhe punha a língua.
+#[cfg(target_os = "macos")]
+#[test]
+fn se_o_cadeira_json_nao_se_grava_a_pasta_nova_nao_fica() {
+    let p = Pasta::nova();
+    let mut funda = p.caminho("Aulas");
+    while funda.as_os_str().len() < 880 {
+        funda = funda.join("x".repeat(100));
+    }
+    funda = funda.join("y".repeat(1000 - funda.as_os_str().len() - 1));
+    fs::create_dir_all(&funda).unwrap();
+    let b = Biblioteca::abrir(funda.clone());
+    assert!(b.criar_cadeira("", "Cálculo").is_err());
+    assert!(nomes_na_pasta(&funda).is_empty(), "{:?}", nomes_na_pasta(&funda));
+    // Uma que já lá estava, mesmo vazia, não é nossa para apagar.
+    fs::create_dir(funda.join("Cálculo")).unwrap();
+    b.criar_cadeira("", "Cálculo").unwrap();
+    assert_eq!(nomes_na_pasta(&funda).len(), 1);
+}
+
 #[test]
 fn criar_cadeira_e_idempotente_e_nao_estraga_a_que_existe() {
     let p = Pasta::nova();

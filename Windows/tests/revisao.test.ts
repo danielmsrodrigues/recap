@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { estadoDaCadeira, matizes, porDia, porRever, proximaPorRever, semana, semestres, sigla } from "../src/revisao";
 import { dataCurta, dataLonga, duracao, megas, nomeDoDia, tempo } from "../src/datas";
-import type { Aula, Cadeira } from "../src/tipos";
+import type { Aula, Cadeira, Caminho, Chave } from "../src/tipos";
 
+const chave = (t: string) => t as Chave;
 const aula = (pasta: string, data: string, extra: Partial<Aula> = {}): Aula => ({
-  pasta, chave: pasta, cadeira: "Álgebra", titulo: pasta, tema: pasta, numero: 1, data, criadaEm: data, duracao: null,
+  pasta: pasta as Caminho, chave: chave(pasta), cadeira: "Álgebra", titulo: pasta, tema: pasta, numero: 1, data, criadaEm: data, duracao: null,
   revista: false, temTranscricao: true, temApontamentos: true, temPdfs: false, ...extra,
 });
 const cadeira = (nome: string, aulas: Aula[], extra: Partial<Cadeira> = {}): Cadeira => ({
-  nome, pasta: nome, chave: nome, idioma: "es", cor: null, semestre: { ano: 1, numero: 1, nome: "1.º ano · 1.º semestre" }, temGuia: false,
+  nome, pasta: nome as Caminho, chave: chave(nome), idioma: "es", cor: null, semestre: { ano: 1, numero: 1, nome: "1.º ano · 1.º semestre" }, temGuia: false,
   porLer: null, aulas, aulasPorLer: [], proximoTitulo: "Aula 1", ...extra,
 });
 
@@ -42,7 +43,7 @@ describe("revisao, igual ao Mac", () => {
       aula("d", "2026-10-10T10:00:00Z", { revista: true }),
     ]);
     expect(porRever([c]).map((a) => a.pasta)).toEqual(["b", "a"]);
-    expect(proximaPorRever("b", [c])?.pasta).toBe("a");
+    expect(proximaPorRever(chave("b"), [c])?.pasta).toBe("a");
     expect(estadoDaCadeira(c)).toBe(2);
     expect(estadoDaCadeira(cadeira("x", [aula("d", "2026-10-10T10:00:00Z", { revista: true })]))).toBe("emDia");
     expect(estadoDaCadeira(cadeira("x", []))).toBe("semNada");

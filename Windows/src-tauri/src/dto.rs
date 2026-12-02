@@ -393,11 +393,6 @@ pub struct JobDto {
     pub por_guardar: bool,
 }
 
-/// A fila di-lo no erro do trabalho, e só aí.
-pub fn por_guardar(estado: EstadoJob, erro: Option<&str>) -> bool {
-    estado == EstadoJob::Falhou && erro.is_some_and(|e| e.contains("não se perdeu") || e.contains("não se perderam"))
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EtapaDto {
@@ -416,7 +411,7 @@ impl JobDto {
             id: j.id.to_string(),
             pasta: texto(&j.pasta_aula),
             chave: chave_do_caminho(&j.pasta_aula),
-            por_guardar: por_guardar(j.estado, j.erro.as_deref()),
+            por_guardar: j.por_guardar,
             curso,
             titulo: j.titulo,
             estado: match j.estado {

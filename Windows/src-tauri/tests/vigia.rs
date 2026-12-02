@@ -117,6 +117,63 @@ fn um_erro_de_leitura_da_a_vigia_por_perdida_e_volta_a_po_la() {
 }
 
 #[test]
+fn uma_vigia_que_se_perde_sempre_nao_poe_a_pagina_a_reler_sem_parar() {
+    let p = Pasta::nova();
+    let raiz = raiz_de(&p);
+    fs::create_dir_all(&raiz).unwrap();
+    let (postas, contar) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (da_armar, avisos) = (postas.clone(), contar.clone());
+    // Põe-se bem e falha logo a seguir, como numa partilha que não deixa vigiar.
+    let armar = Box::new(move |_: &Path, o: Ouvido| {
+        da_armar.fetch_add(1, SeqCst);
+        std::thread::spawn(move || o.receber(Err(notify::Error::generic("não dá"))));
+        Some(Box::new(()) as Box<dyn std::any::Any>)
+    });
+    let (mandar, pedidos) = std::sync::mpsc::channel();
+    let vigia = Arc::new(Vigia::nova(armar, Arc::default(), Box::new(|_| false), Box::new(move || {
+        avisos.fetch_add(1, SeqCst);
+        let _ = mandar.send(());
+    })));
+    // A página relê a cada aviso, e reler pede a vigia outra vez.
+    let (da_pagina, r) = (vigia.clone(), raiz.clone());
+    std::thread::spawn(move || while pedidos.recv().is_ok() {
+        da_pagina.vigiar(&r);
+    });
+    vigia.vigiar(&raiz);
+    std::thread::sleep(Duration::from_secs(7));
+    // Ao princípio, e daí a 4 s; o seguinte só daí a 8.
+    assert!((1..=3).contains(&postas.load(SeqCst)), "{}", postas.load(SeqCst));
+    assert!(contar.load(SeqCst) <= 5, "{}", contar.load(SeqCst));
+    // O F5 é alguém a pedir: tenta-se já.
+    let antes = postas.load(SeqCst);
+    vigia.refazer();
+    vigia.vigiar(&raiz);
+    assert_eq!(postas.load(SeqCst), antes + 1);
+}
+
+#[test]
+fn largar_a_vigia_acaba_com_a_thread_dela_e_com_o_que_vigiava() {
+    let p = Pasta::nova();
+    let viva = Arc::new(());
+    let (da_armar, ouvidos) = (viva.clone(), Arc::new(Mutex::new(Vec::new())));
+    let deles = ouvidos.clone();
+    let armar = Box::new(move |_: &Path, o: Ouvido| {
+        // Um ouvido que sobra do lado do sistema não a pode manter viva.
+        deles.lock().unwrap().push(o);
+        Some(Box::new(da_armar.clone()) as Box<dyn std::any::Any>)
+    });
+    let vigia = Vigia::nova(armar, Arc::default(), Box::new(|_| false), Box::new(|| {}));
+    assert!(vigia.vigiar(&raiz_de(&p)));
+    assert_eq!(Arc::strong_count(&viva), 3);
+    drop(vigia);
+    let limite = Instant::now() + Duration::from_secs(3);
+    while Arc::strong_count(&viva) > 1 {
+        assert!(Instant::now() < limite, "a thread da vigia não acabou");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn avisa_uma_vez_do_que_muda_por_fora() {
     let p = Pasta::nova();
     let raiz = raiz_de(&p);

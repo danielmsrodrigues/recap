@@ -104,6 +104,8 @@ pub struct JobVista {
     pub texto: String,
     pub gerar_apontamentos: bool,
     pub so_apontamentos: bool,
+    /// Há trabalho feito que ainda não está no disco e só existe enquanto este trabalho estiver na fila e a app aberta.
+    pub por_guardar: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -294,6 +296,7 @@ impl Trabalho {
             texto: self.texto.clone(),
             gerar_apontamentos: self.job.gerar_apontamentos,
             so_apontamentos: self.job.so_apontamentos,
+            por_guardar: self.por_gravar.is_some() || self.por_guardar.is_some(),
         }
     }
 }

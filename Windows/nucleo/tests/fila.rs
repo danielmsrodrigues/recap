@@ -401,13 +401,38 @@ fn se_nao_se_conseguiu_gravar_repetir_nao_transcreve_de_novo() {
     escrever(&aula.join("transcricao.txt/ocupado"), "uma pasta com este nome");
     let f = c.fila();
     let id = f.juntar(job(&aula, false));
-    assert!(esperar(&f, id, EstadoJob::Falhou).erro.unwrap().starts_with("Não foi possível guardar a transcrição"));
+    let v = esperar(&f, id, EstadoJob::Falhou);
+    assert!(v.por_guardar && v.erro.unwrap().starts_with("Não foi possível guardar a transcrição"));
     assert!(!aula.join("transcricao.json").exists(), "nunca fica meia transcrição");
     fs::remove_dir_all(aula.join("transcricao.txt")).unwrap();
     f.repetir(id);
     esperar(&f, id, EstadoJob::Concluido);
+    assert!(!vista(&f, id).por_guardar);
     assert_eq!(c.s.contas.pedidos.lock().unwrap().len(), 1);
     assert_eq!(transcricao(&aula).segmentos.len(), 1);
+}
+
+/// Só há trabalho por guardar quando ele existe mesmo: uma falha qualquer, ou um trabalho a meio, não têm nada a perder.
+#[test]
+fn por_guardar_so_quando_ha_trabalho_feito_fora_do_disco() {
+    let c = Caso::novo();
+    let (a, b) = (c.aula(1), c.aula(2));
+    c.s.audios.lock().unwrap().insert("v1.mp4".into(), Err(ErroAudio::SemSom));
+    let portao = c.s.prender_o_motor();
+    let f = c.fila();
+    let (ia, ib) = (f.juntar(job(&a, false)), f.juntar(job(&b, false)));
+    assert!(!esperar(&f, ia, EstadoJob::Falhou).por_guardar);
+    portao.esperar_chegada();
+    assert!(!vista(&f, ib).por_guardar);
+    portao.abrir();
+    assert!(!esperar(&f, ib, EstadoJob::Concluido).por_guardar);
+
+    let c = Caso::novo();
+    let (f, id, aula) = com_apontamentos_por_guardar(&c);
+    assert!(vista(&f, id).por_guardar);
+    // Quem pede outra vez fica com eles; guardados, já não há nada a perder.
+    let novo = f.juntar(Job::so_apontamentos(aula, "Aula 1"));
+    assert!(!esperar(&f, novo, EstadoJob::Concluido).por_guardar);
 }
 
 #[test]
@@ -1359,7 +1384,7 @@ fn a_vista_em_json() {
         v,
         json!({
             "id": id.to_string(), "pastaAula": aula.to_string_lossy(), "titulo": "Aula 1", "estado": "falhou",
-            "erro": "Este vídeo não tem som.", "avisos": [], "texto": "", "gerarApontamentos": true, "soApontamentos": false,
+            "erro": "Este vídeo não tem som.", "avisos": [], "texto": "", "gerarApontamentos": true, "soApontamentos": false, "porGuardar": false,
             "etapas": [
                 {"etapa": "audio", "nome": "Extrair áudio", "fase": "falhou", "progresso": null, "detalhe": null},
                 {"etapa": "transcricao", "nome": "Transcrever", "fase": "pendente", "progresso": null, "detalhe": null},
