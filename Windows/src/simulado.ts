@@ -242,6 +242,8 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       conflito = `apontamentos.conflito-${q.getFullYear()}-${n(q.getMonth() + 1)}-${n(q.getDate())}-${n(q.getHours())}${n(q.getMinutes())}.md`;
       d.copias = [...(d.copias ?? []), [conflito, atual]];
     }
+    const copia = p.copiar ? "apontamentos.antes-de-editar.md" : null;
+    if (copia) d.copias = [...(d.copias ?? []), [copia, atual]];
     d.notas = p.texto;
     const aviso = semRegisto;
     semRegisto = null;
@@ -249,7 +251,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       d.editadoEm = p.repor ? p.editadoEm : new Date().toISOString();
       d.edicoesManuais = d.editadoEm !== null;
     }
-    return { versao: versaoDe(p.texto), conflito, aviso };
+    return { versao: versaoDe(p.texto), conflito, copia, aviso };
   };
   const mudarNotas = (tema: string, texto: string) => {
     porNotas(encontrar(tema), texto);

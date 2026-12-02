@@ -192,6 +192,7 @@ export class Loja {
       this.irAoSitio();
     });
     n.em("alterado", () => this.edicao?.alterou());
+    n.em("semBlocos", () => this.edicao?.semBlocos());
     n.em("saiu", () => void this.edicao?.gravar());
     n.em("formato", (formato) => this.e.edicao && this.mudar({ formato }));
     n.em("procura", (p) => this.e.procuraNotas && this.mudar({ procuraNotas: { ...this.e.procuraNotas, ...p } }));
@@ -485,6 +486,8 @@ export class Loja {
       mudou: (estado) => this.edicao === edicao && this.mudar({ edicao: estado }),
       conflito: (ficheiro) =>
         this.avisarDasNotas(aula, `Os apontamentos de "${aula.titulo}" foram mudados noutro sítio enquanto os editavas. Ficou o que escreveste; a outra versão está na pasta da aula, em ${ficheiro}.`),
+      copia: (ficheiro) =>
+        this.avisarDasNotas(aula, `Nos apontamentos de "${aula.titulo}", o Recap não conseguiu separar o que mudaste do resto: pode ter mudado a forma como estão escritos. Os que estavam ficaram na pasta da aula, em ${ficheiro}.`),
       descartada: () => void this.acabarEdicao(edicao),
       agora: this.agora,
     });

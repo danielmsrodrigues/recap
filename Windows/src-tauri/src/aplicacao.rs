@@ -332,16 +332,18 @@ impl Aplicacao {
         let b = self.biblioteca()?;
         let aula = self.validar_aula(&b, &p.aula)?;
         let nao_guarda = |e| do_disco("Não foi possível guardar os apontamentos", e);
-        let guardados = apontamentos::guardar(&aula, &p.texto, p.versao.as_deref()).map_err(nao_guarda)?;
+        let guardados = apontamentos::guardar(&aula, &p.texto, p.versao.as_deref(), p.copiar).map_err(nao_guarda)?;
         self.proprias.registar(&aula.join(APONTAMENTOS_MD));
-        guardados.conflito.iter().for_each(|c| self.proprias.registar(c));
+        guardados.conflito.iter().chain(&guardados.copia).for_each(|c| self.proprias.registar(c));
         // Com o texto no disco, não registar a edição é só um aviso (é o que avisa antes de gerar de novo por cima dela).
         let editado_em = if p.repor { p.editado_em.and_then(|d| d.parse().ok()) } else { Some(Utc::now()) };
         let registada = insistir(|| alterar_aula(&aula, |m| m.editado_em = editado_em));
         self.proprias.registar(&aula.join(AULA_JSON));
+        let nome = |c: Option<PathBuf>| c.and_then(|c| Some(c.file_name()?.to_string_lossy().into_owned()));
         Ok(GuardadosDto {
             versao: guardados.versao,
-            conflito: guardados.conflito.and_then(|c| Some(c.file_name()?.to_string_lossy().into_owned())),
+            conflito: nome(guardados.conflito),
+            copia: nome(guardados.copia),
             aviso: registada.err().map(|e| format!("O texto ficou guardado, mas não o registo de que o mudaste à mão, em aula.json: {e}.")),
         })
     }

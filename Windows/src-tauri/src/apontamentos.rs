@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
+/// O que o Bloco de Notas põe no início de um ficheiro UTF-8.
+const MARCA: &[u8] = b"\xEF\xBB\xBF";
+
 /// Uns apontamentos como estão no disco e o que os identifica.
 pub struct Lidos {
     pub texto: String,
@@ -22,7 +25,7 @@ pub fn ler(aula: &Path) -> Result<Option<Lidos>, ErroDisco> {
         Err(e) => return Err(e),
     };
     // A marca que o Bloco de Notas põe no início não é texto: escondia o primeiro título.
-    let texto = String::from_utf8_lossy(dados.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&dados)).into_owned();
+    let texto = String::from_utf8_lossy(dados.strip_prefix(MARCA).unwrap_or(&dados)).into_owned();
     Ok(Some(Lidos { texto, versao: versao(&dados) }))
 }
 
@@ -37,11 +40,13 @@ pub struct Guardados {
     pub versao: String,
     /// A cópia da outra versão, se o ficheiro tinha mudado por fora.
     pub conflito: Option<PathBuf>,
+    /// A cópia do que lá estava, se se pediu ou se não se conseguia devolver igual.
+    pub copia: Option<PathBuf>,
 }
 
-/// Põe `texto` no lugar dos apontamentos. `desde`: a versão com que se começou a editar (`None`: não havia).
-/// Se falhar, os que lá estavam ficam.
-pub fn guardar(aula: &Path, texto: &str, desde: Option<&str>) -> Result<Guardados, ErroDisco> {
+/// Põe `texto` no lugar dos apontamentos. `desde`: a versão com que se começou a editar (`None`: não havia). `copiar`: guardar
+/// antes, ao lado, o que lá está. Se falhar, os que lá estavam ficam.
+pub fn guardar(aula: &Path, texto: &str, desde: Option<&str>, copiar: bool) -> Result<Guardados, ErroDisco> {
     let ficheiro = aula.join(APONTAMENTOS_MD);
     // Uma gravação de cada vez, e nunca no meio da fila a trocar os apontamentos.
     let _trinco = trinco_dos_apontamentos();
@@ -50,26 +55,34 @@ pub fn guardar(aula: &Path, texto: &str, desde: Option<&str>) -> Result<Guardado
         Err(ErroDisco::NaoExiste) => None,
         Err(e) => return Err(e),
     };
-    let nova = versao(texto.as_bytes());
-    let mut conflito = None;
+    // A marca do Bloco de Notas, que não foi para a página, volta.
+    let marca: &[u8] = if atuais.as_ref().is_some_and(|d| d.starts_with(MARCA)) { MARCA } else { b"" };
+    let novos = [marca, texto.as_bytes()].concat();
+    let mut feito = Guardados { versao: versao(&novos), conflito: None, copia: None };
     if let Some(atuais) = atuais {
         let no_disco = versao(&atuais);
-        if no_disco == nova {
-            return Ok(Guardados { versao: nova, conflito });
+        if no_disco == feito.versao {
+            return Ok(feito);
         }
         if desde != Some(no_disco.as_str()) {
-            conflito = Some(guardar_copia(&ficheiro, &atuais)?);
+            feito.conflito = Some(guardar_copia(&ficheiro, &nome_do_conflito(&ficheiro), &atuais)?);
+        } else if copiar || std::str::from_utf8(&atuais).is_err() {
+            // Com bytes que não são UTF-8, o que foi para a página já não era o que lá estava.
+            feito.copia = Some(guardar_copia(&ficheiro, "apontamentos.antes-de-editar", &atuais)?);
         }
     }
-    gravar_bytes(&ficheiro, texto.as_bytes())?;
-    Ok(Guardados { versao: nova, conflito })
+    gravar_bytes(&ficheiro, &novos)?;
+    Ok(feito)
 }
 
-/// `apontamentos.md` → `apontamentos.conflito-2026-10-29-1150.md`, com a data da versão copiada e " (2)"… se já existir
-/// (`ConflitosICloud.nomeCopia`). Se uma tentativa anterior já copiou isto mesmo, é essa.
-fn guardar_copia(ficheiro: &Path, dados: &[u8]) -> Result<PathBuf, ErroDisco> {
+/// `apontamentos.conflito-2026-10-29-1150`, com a data da versão que se copia (`ConflitosICloud.nomeCopia`).
+fn nome_do_conflito(ficheiro: &Path) -> String {
     let data: DateTime<Local> = assinatura(ficheiro).map_or_else(Local::now, |(d, _)| d.into());
-    let nome = format!("apontamentos.conflito-{}", data.format("%Y-%m-%d-%H%M"));
+    format!("apontamentos.conflito-{}", data.format("%Y-%m-%d-%H%M"))
+}
+
+/// Guarda os dados em `<nome>.md`, com " (2)"… se já existir. Se uma cópia anterior é isto mesmo, é essa.
+fn guardar_copia(ficheiro: &Path, nome: &str, dados: &[u8]) -> Result<PathBuf, ErroDisco> {
     for n in 1..1000 {
         let copia = ficheiro.with_file_name(if n == 1 { format!("{nome}.md") } else { format!("{nome} ({n}).md") });
         match gravar_bytes_novo(&copia, dados) {

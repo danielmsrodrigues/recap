@@ -110,12 +110,16 @@ export interface PedidoGuardar {
   /** `texto` é o original, e a data da última edição volta a ser `editadoEm`. */
   repor: boolean;
   editadoEm: string | null;
+  /** Guardar antes, ao lado, o que está no ficheiro. */
+  copiar: boolean;
 }
 
 export interface Guardados {
   versao: string;
   /** O ficheiro tinha mudado por fora: a outra versão está na pasta da aula, com este nome. */
   conflito: string | null;
+  /** O que estava no ficheiro antes de se gravar ficou na pasta da aula, com este nome. */
+  copia: string | null;
   /** O texto ficou guardado, mas houve algo que não. */
   aviso: string | null;
 }

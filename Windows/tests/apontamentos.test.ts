@@ -222,13 +222,13 @@ describe("ler", () => {
     const desenhos: string[] = [];
     const render = p.janela.renderMarkdown;
     p.janela.renderMarkdown = (...a: unknown[]) => {
-      desenhos.push(String(a[0]));
       render(...a);
+      desenhos.push(texto(conteudo()));
     };
     api.acabar();
     await passar(400);
     // Entre o fim e a aula relida não se volta atrás (a nada, ou aos apontamentos antigos).
-    expect(desenhos.every((d) => d.startsWith("# Séries"))).toBe(true);
+    expect(desenhos.every((d) => d.startsWith("Séries"))).toBe(true);
     expect(aVista()).toBe(true);
     expect(botao("Editar")!.disabled).toBe(false);
   });
@@ -326,7 +326,7 @@ describe("editar", () => {
     await abrir();
     await carregar("Editar");
     expect(aEditar()).toBe(true);
-    expect(texto(q(".edicao"))).toContain("Guarda automaticamente");
+    expect(texto(q(".edicao .dito"))).toBe("Grava sozinho");
     expect(api.chamadas.filter((c) => c.nome === "aEditar").map((c) => c.pedido)).toEqual([true]);
     await carregar("Concluído");
     expect(aEditar()).toBe(false);
@@ -552,6 +552,74 @@ describe("editar", () => {
     expect([aEditar(), q(".edicao"), app.loja.e.edicao]).toEqual([false, null, null]);
     expect(api.chamadas.filter((c) => c.nome === "aEditar").at(-1)?.pedido ?? false).toBe(false);
     expect(folha()).toBeNull();
+  });
+
+  it("sair_antes_de_a_pagina_responder_a_editar_nao_diz_que_falhou", async () => {
+    await abrir();
+    const soltar = segurar();
+    botao("Editar")!.click();
+    await calma();
+    todos(".barra [data-nav]")[0].click();
+    await calma();
+    for (let i = 0; i < 6; i++) {
+      soltar(1);
+      await calma();
+    }
+    soltar();
+    await passar(12_000);
+    expect(app.loja.e.falha).toBeNull();
+    expect([aEditar(), q(".edicao"), folha()]).toEqual([false, null, null]);
+    expect(texto(q(".detalhe h1"))).toMatch(/^Tens/);
+  });
+
+  it("uma_marca_de_dentro_nunca_se_grava", async () => {
+    await abrir();
+    await carregar("Editar");
+    await escrever("texto \u{10FF27} com uma marca");
+    await passar(1600);
+    expect(gravacoes()).toEqual([]);
+    expect(texto(q('.edicao [role="alert"]'))).toContain("marcas internas");
+    expect(texto(conteudo())).toContain("com uma marca");
+    conteudo().lastElementChild!.textContent = "texto sem ela";
+    await passar(6000);
+    expect(api.notasDe("Derivadas")).toContain("texto sem ela");
+  });
+
+  it("se_a_marca_ja_la_estava_e_dos_apontamentos", async () => {
+    await abrir();
+    api.mudarNotas("Derivadas", "Um \u{10FF27} dois.\n\nFim.\n");
+    await calma();
+    await carregar("Editar");
+    await escrever("novo");
+    await passar(1600);
+    expect(api.notasDe("Derivadas")).toBe("Um \u{10FF27} dois.\n\nFim.\n\nnovo\n");
+  });
+
+  it("sem_saber_que_bloco_e_qual_guarda_primeiro_uma_copia_e_diz_no_uma_vez", async () => {
+    await abrir();
+    const original = api.notasDe("Derivadas");
+    // Algo na página que não veio dos apontamentos.
+    conteudo().append(p.documento.createElement("hr"));
+    await carregar("Editar");
+    await escrever("um");
+    await passar(1600);
+    await escrever("dois");
+    await passar(1600);
+    expect(api.copias("Derivadas")).toEqual([["apontamentos.antes-de-editar.md", original]]);
+    expect(todos(".aviso-das-notas").length).toBe(1);
+    expect(texto(q(".aviso-das-notas"))).toContain("apontamentos.antes-de-editar.md");
+    expect(gravacoes().map((g) => (g as unknown as { copiar: boolean }).copiar)).toEqual([true, false]);
+    expect(api.notasDe("Derivadas")).toContain("dois");
+  });
+
+  it("no_caminho_normal_nao_ha_copias_e_o_que_nao_se_mexeu_fica_igual", async () => {
+    await abrir();
+    const original = api.notasDe("Derivadas");
+    await carregar("Editar");
+    await escrever("um");
+    await passar(1600);
+    expect(api.notasDe("Derivadas")).toBe(`${original}\num\n`);
+    expect([api.copias("Derivadas"), q(".aviso-das-notas")]).toEqual([[], null]);
   });
 
   it("sair_de_uma_aula_a_editar_nao_a_volta_a_pedir", async () => {

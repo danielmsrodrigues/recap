@@ -21,10 +21,17 @@ interface Ouvintes {
   mudou(e: EstadoEdicao): void;
   /** O ficheiro tinha mudado por fora; a outra versão está neste. */
   conflito(ficheiro: string): void;
+  /** Antes da primeira gravação, o que lá estava ficou neste ficheiro. */
+  copia(ficheiro: string): void;
   /** Um "Descartar" que tinha falhado acabou por se fazer. */
   descartada(): void;
   agora(): Date;
 }
+
+/** No Mac é "Guarda automaticamente", que aqui não cabia ao lado dos botões. */
+const DITO = "Grava sozinho";
+/** Os sinais que a página usa por dentro (ver `html.js` e `blocos.js`): nenhum pode chegar ao disco. */
+const SINAIS = /[\u{10FF24}-\u{10FF2D}]/gu;
 
 /** Como no Mac. */
 const DEPOIS_DE_ESCREVER = 1500;
@@ -49,6 +56,9 @@ export class Edicao {
   /** O texto está no disco, mas a data desta edição não ficou no aula.json. */
   private porRegistar = false;
   private reposto = false;
+  /** A página vai devolver o documento todo refeito: a próxima gravação guarda antes uma cópia do que lá está. */
+  private porCopiar = false;
+  private copiado = false;
   private falhas = 0;
   private acabou = false;
   private aTerminar = false;
@@ -62,7 +72,7 @@ export class Edicao {
     private readonly notas: Notas,
     private readonly ouvintes: Ouvintes,
   ) {
-    this.estado = { aula, dito: "Guarda automaticamente", erro: null, aDescartar: false, aviso: null };
+    this.estado = { aula, dito: DITO, erro: null, aDescartar: false, aviso: null };
     this.original = this.gravado = lidos.texto;
     this.editadoAntes = lidos.editadoEm;
     this.versao = lidos.versao;
@@ -70,12 +80,27 @@ export class Edicao {
 
   /** `false` se entretanto já se saiu: a página não chega a ficar aberta à escrita. */
   async comecar(): Promise<boolean> {
+    let pedida = false;
     // Antes de se poder escrever: senão, as primeiras letras ficavam a contar como o original.
-    const inicial = await this.markdown();
-    if (this.acabou) return false;
-    this.inicial = inicial;
-    await this.notas.editar(true, this.estado.aula.chave);
+    try {
+      const inicial = await this.markdown();
+      // Já se está a sair: a página não chega a abrir-se à escrita.
+      if (this.acabou || this.aTerminar) return false;
+      this.inicial = inicial;
+      pedida = true;
+      await this.notas.editar(true, this.estado.aula.chave);
+    } catch (e) {
+      // Ao sair largam-se os pedidos: não é a página que falhou.
+      if (!this.acabou) throw e;
+    }
+    // Saiu-se enquanto a ordem ia a caminho: a última que a página ouve é a de fechar.
+    if (this.acabou && pedida) void this.fecharNaPagina();
     return !this.acabou;
+  }
+
+  /** O que a página devolver não vem por blocos (ver `blocos.js`). */
+  semBlocos(): void {
+    this.porCopiar = !this.copiado;
   }
 
   /** O que está no disco, para continuar a mostrar depois de acabar. */
@@ -215,11 +240,13 @@ export class Edicao {
         if (!repor) {
           const md = await this.markdown();
           if (this.acabou) return false;
+          const aMais = (md.match(SINAIS) ?? []).find((c) => !this.original.includes(c));
+          if (aMais) throw new Error("a página devolveu o texto com marcas internas do Recap, e assim não se grava.");
           this.notas.assentar(md);
           if (md !== this.inicial) texto = md;
         }
         if (texto !== this.gravado) await this.escrever(texto);
-        else if (this.estado.erro) this.dizer({ dito: "Guarda automaticamente", erro: null, aDescartar: false });
+        else if (this.estado.erro) this.dizer({ dito: DITO, erro: null, aDescartar: false });
         if (!this.porRegistar) this.falhas = 0;
         // Se entretanto se escreveu, já não se quer descartar.
         if (repor && this.porRepor) {
@@ -258,7 +285,7 @@ export class Edicao {
     const aDemorar = setTimeout(() => this.dizer({ dito: "A guardar…" }), 500);
     try {
       const repor = texto === this.original;
-      const g = await this.api.guardarApontamentos({ aula: aula.pasta, texto, versao: this.versao, repor, editadoEm: repor ? this.editadoAntes : null });
+      const g = await this.api.guardarApontamentos({ aula: aula.pasta, texto, versao: this.versao, repor, editadoEm: repor ? this.editadoAntes : null, copiar: this.porCopiar });
       const mudou = texto !== this.gravado;
       this.versao = g.versao;
       this.gravado = texto;
@@ -266,6 +293,9 @@ export class Edicao {
       const hora = this.ouvintes.agora().toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" });
       this.dizer({ dito: mudou ? `Guardado às ${hora}` : dito, erro: null, aDescartar: false, aviso: g.aviso });
       if (g.conflito) this.ouvintes.conflito(g.conflito);
+      if (g.copia) this.ouvintes.copia(g.copia);
+      this.copiado ||= this.porCopiar;
+      this.porCopiar = false;
     } catch (e) {
       this.dizer({ dito });
       throw e;

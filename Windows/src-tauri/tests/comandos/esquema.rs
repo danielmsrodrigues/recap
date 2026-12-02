@@ -170,7 +170,7 @@ fn web(nome: &str) -> Option<Vec<u8>> {
     let pasta = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Web");
     // As nossas fazem-se em `scripts/partilhados.mjs`.
     match nome {
-        "notas.html" | "ponte.js" | "html.js" | "notas.css" => Some(nome.as_bytes().to_vec()),
+        "notas.html" | "ponte.js" | "html.js" | "blocos.js" | "notas.css" => Some(nome.as_bytes().to_vec()),
         _ => fs::read(pasta.join(nome)).ok(),
     }
 }
@@ -179,7 +179,7 @@ fn web(nome: &str) -> Option<Vec<u8>> {
 fn a_pagina_so_tem_os_ficheiros_dela() {
     let pedir = |uri: &str| pagina(&pedido(uri), web);
     for (caminho, tipo) in [
-        ("notas.html", "text/html; charset=utf-8"), ("ponte.js", "text/javascript; charset=utf-8"), ("html.js", "text/javascript; charset=utf-8"), ("notas.css", "text/css; charset=utf-8"),
+        ("notas.html", "text/html; charset=utf-8"), ("ponte.js", "text/javascript; charset=utf-8"), ("html.js", "text/javascript; charset=utf-8"), ("blocos.js", "text/javascript; charset=utf-8"), ("notas.css", "text/css; charset=utf-8"),
         ("notes.js", "text/javascript; charset=utf-8"), ("notes.css", "text/css; charset=utf-8"), ("marked.umd.js", "text/javascript; charset=utf-8"),
         ("katex/katex.min.js", "text/javascript; charset=utf-8"), ("katex/katex.min.css", "text/css; charset=utf-8"),
         ("katex/fonts/KaTeX_Main-Regular.woff2", "font/woff2"), ("mermaid/mermaid.min.js", "text/javascript; charset=utf-8"),

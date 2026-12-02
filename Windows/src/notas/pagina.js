@@ -82,18 +82,23 @@
       if (novo) limpar();
       documento = outro;
       aChegar = emStreaming;
-      renderMarkdown(htmlDasNotas.antes(md), emStreaming, endereco(base));
+      blocosDasNotas.mostrar(md, emStreaming, endereco(base));
       if (novo && !emStreaming) window.scrollTo(0, 0);
       if (lugar) voltarAoLugar(lugar);
     },
-    /** `outro`: o documento que se pensa que está aqui. Com outro na página, recusa-se. */
+    /**
+     * `outro`: o documento que se pensa que está aqui. Com outro na página, recusa-se. `porBlocos`: o que não se mexer volta como
+     * estava na fonte (ver `blocos.js`).
+     */
     editar(ligar, outro) {
       soDe(outro);
+      const porBlocos = ligar ? blocosDasNotas.comecar() : true;
       definirEdicao(!!ligar);
+      return { porBlocos };
     },
     markdown(outro) {
       soDe(outro);
-      return htmlDasNotas.depois(obterMarkdown());
+      return blocosDasNotas.markdown();
     },
     comando: (nome, valor) => comando(nome, valor),
     /** Procura o primeiro destes textos que exista na página. */

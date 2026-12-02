@@ -41,13 +41,14 @@ const CSP_DAS_NOTAS = [
 const nossos = join(repo, "Windows", "src", "notas");
 copiar(join(nossos, "pagina.js"), join(webDestino, "ponte.js"));
 copiar(join(nossos, "html.js"), join(webDestino, "html.js"));
+copiar(join(nossos, "blocos.js"), join(webDestino, "blocos.js"));
 copiar(join(nossos, "pagina.css"), join(webDestino, "notas.css"));
 const trocar = (html, antes, depois) => {
   if (html.split(antes).length !== 2) throw new Error(`Web/notes.html mudou: esperava uma vez "${antes}"`);
   return html.replace(antes, depois);
 };
 let notas = lerTexto(join(repo, "Web", "notes.html"));
-notas = trocar(notas, '<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${CSP_DAS_NOTAS}">\n<script src="ponte.js"></script>\n<script src="html.js"></script>`);
+notas = trocar(notas, '<meta charset="utf-8">', `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${CSP_DAS_NOTAS}">\n<script src="ponte.js"></script>\n<script src="html.js"></script>\n<script src="blocos.js"></script>`);
 notas = trocar(notas, '<link rel="stylesheet" href="notes.css">', '<link rel="stylesheet" href="notes.css">\n<link rel="stylesheet" href="notas.css">');
 writeFileSync(join(webDestino, "notas.html"), notas);
 

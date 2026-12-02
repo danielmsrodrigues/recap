@@ -174,7 +174,7 @@ describe("a página", () => {
 
   it("so_responde_pelo_documento_que_se_pediu", () => {
     por("Um", undefined, "a");
-    expect(pedir("markdown", "a").valor).toBe("Um\n");
+    expect(pedir("markdown", "a").valor).toBe("Um");
     expect(pedir("markdown", "b")).toMatchObject({ erro: expect.stringContaining("outros apontamentos") });
     expect(pedir("editar", true, "b")).toMatchObject({ erro: expect.stringContaining("outros apontamentos") });
     expect(p.documento.getElementById("conteudo")!.contentEditable).not.toBe("true");
@@ -246,10 +246,10 @@ describe("a página", () => {
   });
 
   it("um_pedido_que_falha_responde_com_o_erro", () => {
-    p.janela.obterMarkdown = () => {
+    p.janela.irParaSeccao = () => {
       throw new Error("partiu");
     };
-    expect(pedir("markdown")).toMatchObject({ tipo: "resposta", erro: "partiu" });
+    expect(pedir("irParaSeccao", 0)).toMatchObject({ tipo: "resposta", erro: "partiu" });
   });
 });
 
@@ -277,7 +277,7 @@ describe("a Notas", () => {
     notas.mostrar("# Dois", "", { documento: "a" });
     const md = notas.markdown();
     p = encherIframe(iframe);
-    expect(await md).toBe("# Dois\n");
+    expect(await md).toBe("# Dois");
   });
 
   it("editar_e_markdown_vao_e_voltam_e_as_mensagens_chegam_a_em", async () => {
@@ -329,12 +329,14 @@ describe("a Notas", () => {
     vi.advanceTimersByTime(400);
     await calma();
     expect(render.mock.calls.length).toBeLessThanOrEqual(3);
-    expect(render.mock.calls.at(-1)!.slice(0, 2)).toEqual(["a".repeat(10), true]);
+    const texto = () => p.documento.getElementById("conteudo")!.textContent!.trim();
+    expect([texto(), render.mock.calls.at(-1)![1]]).toEqual(["a".repeat(10), true]);
     // O fim não espera.
     notas.mostrar("fim", "", { documento: "a" });
-    expect(render.mock.calls.at(-1)!.slice(0, 2)).toEqual(["fim", false]);
+    expect([texto(), render.mock.calls.at(-1)![1]]).toEqual(["fim", false]);
+    const quantos = render.mock.calls.length;
     notas.mostrar("fim", "", { documento: "a" });
-    expect(render.mock.calls.filter((c) => c[0] === "fim").length).toBe(1);
+    expect(render.mock.calls.length).toBe(quantos);
   });
 
   it("se_a_pagina_voltar_a_carregar_volta_o_que_la_estava", async () => {

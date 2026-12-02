@@ -262,6 +262,8 @@ pub struct PedidoGuardar {
     /// Descartar a edição: `texto` é o original, e a data da última edição volta a ser `editado_em`.
     pub repor: bool,
     pub editado_em: Option<String>,
+    /// Guardar antes, ao lado, o que está no ficheiro.
+    pub copiar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -270,6 +272,8 @@ pub struct GuardadosDto {
     pub versao: String,
     /// O ficheiro tinha mudado por fora: a outra versão está na pasta da aula, com este nome.
     pub conflito: Option<String>,
+    /// O que estava no ficheiro antes de se gravar ficou na pasta da aula, com este nome.
+    pub copia: Option<String>,
     /// O texto ficou guardado, mas houve algo que não.
     pub aviso: Option<String>,
 }

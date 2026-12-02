@@ -7,6 +7,8 @@
 // - as de uma lista curta, e só aos pares, desenham-se (com os atributos que se conhecem) e guardam como estavam escritas;
 // - os comentários ficam escondidos, com o texto deles guardado;
 // - tudo o resto é texto: lê-se `<title>`, não se edita por dentro, e volta ao ficheiro igual.
+//
+// O que não se mexe nem passa por aqui ao gravar (ver `blocos.js`); isto é para os blocos que se mudam.
 (function () {
   "use strict";
 
@@ -17,8 +19,6 @@
   const ATRIBUTOS = { align: /^(?:left|right|center|justify)$/i, title: /./, lang: /^[\w-]+$/, dir: /^(?:ltr|rtl|auto)$/i, open: /^/, alt: /^/, width: /^\d+%?$/, height: /^\d+%?$/ };
 
   // Sinais que não aparecem em texto nenhum (uso privado do Unicode).
-  /** Um `$` de dentro do HTML, para o `notes.js` não ver ali uma fórmula. */
-  const CIFRAO = "\u{10FF24}";
   /** Entre duas mudanças de linha de algo que se guarda como está: o `notes.js` junta as linhas em branco seguidas. */
   const LINHA = "\u{10FF25}";
   /** À volta do `<summary>`, para o `<details>` saber onde ele acaba. */
@@ -28,11 +28,12 @@
   /** Sem largura: o que está vazio, ou começa por um espaço, não se arruma nem desaparece ao voltar a Markdown. */
   const NADA = "\u200B";
 
+  /** Os sinais de que aqui se precisa. Se alguém os escrever mesmo, não se adivinha o que são: não se grava, e diz-se. */
+  const RESERVADOS = /[\u{10FF24}-\u{10FF2D}]/u;
+  const MARCAS = "a página devolveu o texto com marcas internas do Recap, e assim não se grava. O que escreveste continua à vista.";
+
   const VALOR = `"[^"]*"|'[^']*'|[^\\s"'=<>\`]+`;
   const ETIQUETA = `<\\/?[a-zA-Z][\\w:-]*(?:\\s+[a-zA-Z_:][\\w.:-]*(?:\\s*=\\s*(?:${VALOR}))?)*\\s*\\/?>`;
-  const COM_CIFRAO = new RegExp(
-    `<(script|style|pre|textarea)(?=[\\s>])[^>]*>[\\s\\S]*?<\\/\\1\\s*>|<!--[\\s\\S]*?-->|<\\?[\\s\\S]*?\\?>|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<![a-zA-Z][^>]*>|${ETIQUETA}|!\\[[^\\]\\n]*\\]\\([^)\\n]*\\)`, "gi");
-
   const texto = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const atributo = (s) => texto(s).replace(/"/g, "&quot;");
 
@@ -74,7 +75,8 @@
     }
   }
 
-  const comoTexto = (cru) => `<span class="html-cru" contenteditable="false">${texto(cru)}</span>`;
+  // `code`, para o `notes.js` não procurar lá momentos (`[12:34]`).
+  const comoTexto = (cru) => `<code class="html-cru" contenteditable="false" data-cru="${atributo(cru)}">${texto(cru)}</code>`;
   const escondido = (cru) => `<span class="html-cru oculto" contenteditable="false" data-cru="${atributo(cru)}">${NADA}</span>`;
 
   /** Junta cada etiqueta que abre à que a fecha, na mesma lista de peças. As que ficam sozinhas são texto. */
@@ -195,12 +197,16 @@
         if (t.desenho) return t.desenho;
         if (t.bloco) return desenharBloco(t, this.parser);
         if (t.risco) return `<hr data-cru="${atributo(t.cru)}">`;
-        if (t.cru !== undefined) return t.oculto ? `<div class="html-cru oculto" contenteditable="false" data-cru="${atributo(t.cru)}">${NADA}</div>` : `<pre class="html-cru" contenteditable="false">${texto(t.cru)}</pre>`;
+        if (t.cru !== undefined) return t.oculto ? `<div class="html-cru oculto" contenteditable="false" data-cru="${atributo(t.cru)}">${NADA}</div>` : `<pre class="html-cru" contenteditable="false" data-cru="${atributo(t.cru)}">${texto(t.cru)}</pre>`;
         if (/^<!--[\s\S]*-->$/.test(t.raw)) return escondido(t.raw);
         const e = lerEtiqueta(t.raw);
         if (e && !e.fecha && e.nome === "br") return `<br data-cru="${atributo(t.raw)}">`;
         const daAula = e && !e.fecha && e.nome === "img" ? atributosDe(e) : null;
         return daAula === null ? comoTexto(t.raw) : `<img${daAula} data-cru="${atributo(t.raw)}">`;
+      },
+      text(t) {
+        // Um `\\$` não é o princípio de uma fórmula, nem agora nem depois de gravar.
+        return t.type === "escape" && t.raw === "\\$" ? '<span data-cru="\\$">$</span>' : marked.Renderer.prototype.text.call(this, t);
       },
       image(t) {
         const html = marked.Renderer.prototype.image.call(this, t);
@@ -208,24 +214,16 @@
         return /\]\(/.test(t.raw) ? html.replace(/^<img /, () => `<img data-cru="${atributo(t.raw)}" `) : html;
       },
     },
-    hooks: {
-      processAllTokens: percorrer,
-      postprocess: (html) => html.replaceAll(CIFRAO, "$"),
-    },
+    hooks: { processAllTokens: percorrer },
   };
-
-  /** Antes do `renderMarkdown`: os `$` de dentro do HTML e das legendas não são fórmulas. O código separa-se como lá. */
-  function protegerCifroes(md) {
-    const partes = md.split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g);
-    for (let i = 0; i < partes.length; i += 2) partes[i] = partes[i].replace(COM_CIFRAO, (c) => c.replaceAll("$", CIFRAO));
-    return partes.join("");
-  }
 
   // MARK: HTML → Markdown
 
   const guardar = (s) => s.replace(/\n(?=[ \t]*\n)/g, "\n" + LINHA);
-  const temCru = (no) => no.hasAttribute("data-cru") || no.classList.contains("html-cru");
+  const temCru = (no) => no.hasAttribute("data-cru");
   const eBloco = (no) => ["DIV", "PRE", "DETAILS", "HR"].includes(no.nodeName);
+  /** O link diz o seu próprio endereço (o marked codifica alguns caracteres só no `href`). */
+  const eOEndereco = (no) => [no.textContent, encodeURI(no.textContent).replace(/%25/g, "%")].includes(no.getAttribute("href"));
   const numaCelula = (no) => no.closest("td, th");
 
   /** Pela ordem em que se tentam, à frente das do `notes.js`. */
@@ -234,7 +232,7 @@
       // O que se guardou tal e qual: comentários, etiquetas em texto, `<br>` e imagens.
       filter: temCru,
       replacement(_, no) {
-        const cru = guardar(no.hasAttribute("data-cru") ? no.getAttribute("data-cru") : no.textContent);
+        const cru = guardar(no.getAttribute("data-cru"));
         return eBloco(no) ? `\n\n${cru}\n\n` : cru + SEGUE;
       },
     },
@@ -250,6 +248,28 @@
         const resto = (partes.length === 3 ? partes[0] + partes[2] : conteudo).replace(/^\n+|\n+$/g, "");
         return `\n\n${abre}${antes}${cabeca}${resto}${depois}${fecha}\n\n`;
       },
+    },
+    {
+      // Uma fórmula em destaque no meio de um parágrafo continua lá: a do `notes.js` partia-o em três.
+      filter: (no) => no.nodeName === "SPAN" && no.classList.contains("math") && no.dataset.display === "1" && no.parentNode.nodeName === "P" && no.parentNode.textContent.trim() !== no.textContent.trim(),
+      replacement: (_, no) => "$$" + no.dataset.tex + "$$" + SEGUE,
+    },
+    {
+      // A do `notes.js` recuava sempre três espaços, e a lista de pontos só tem dois: o HTML de dentro ganhava um por gravação.
+      filter: (no) => no.nodeName === "LI",
+      replacement(conteudo, no, opcoes) {
+        const lista = no.parentNode;
+        const numero = Number(lista.getAttribute("start") || 1) + Array.prototype.indexOf.call(lista.children, no);
+        const marca = lista.nodeName === "OL" ? `${numero}. ` : `${opcoes.bulletListMarker} `;
+        const dentro = conteudo.replace(/^\n+|\n+$/g, "").replace(new RegExp(`\\n(?!\\n|${LINHA})`, "gu"), "\n" + " ".repeat(marca.length));
+        const folgada = Array.from(lista.children).some((x) => Array.from(x.children).some((y) => y.nodeName === "P"));
+        return marca + dentro + (no.nextSibling ? (folgada ? "\n\n" : "\n") : "");
+      },
+    },
+    {
+      // Um endereço escrito sem mais nada fica assim.
+      filter: (no) => no.nodeName === "A" && !no.classList.contains("ts") && eOEndereco(no) && sozinho(no.textContent) && !/^[^\s.,;:!?)]/.test(no.nextSibling?.textContent || ""),
+      replacement: (_, no) => no.textContent + SEGUE,
     },
     // Uma linha nova numa célula: em Markdown, uma linha de tabela não se parte.
     { filter: (no) => no.nodeName === "BR" && numaCelula(no), replacement: () => "<br>" },
@@ -267,21 +287,42 @@
     },
   ];
 
+  /** O endereço com que o texto começa, se o marked fizer dele um link, ou "". */
+  function enderecoEm(t) {
+    const [p] = marked.lexer(t.replaceAll("\n", " "));
+    const primeira = p && p.tokens && p.tokens[0];
+    return primeira && primeira.type === "link" && t.startsWith(primeira.raw) && primeira.raw === primeira.text ? primeira.raw : "";
+  }
+  const sozinho = (t) => /^https?:\/\/\S+$/.test(t) && enderecoEm(t) === t;
+
   /** Um `[` de texto que, sem mais nada, era um link ou uma caixa de escolha. */
-  const ERA_LINK = /\[(?=[^[\]]*\](?:\((?:<[^>\n]*>|[^\s()]*)(?:\s+["'(][^\n]*)?\)|\[|:))|^\[(?=[ xX]\]\s)|\[(?=[^[\]]*\]\($)|\\[[\]]/g;
+  const ERA_LINK = /\[(?=[^[\]]*\](?:\((?:<[^>\n]*>|[^\s()]*)(?:\s+["'(][^\n]*)?\)|\[|:))|^\[(?=[ xX]\]\s)|\[(?=[^[\]]*\]\($)/g;
 
   /**
    * O que se escreveu como texto não passa a HTML, a link nem a fórmula quando se voltar a abrir. O Turndown escrevia `a[i]`
-   * como `a\[i\]`, e para o `notes.js` isso é uma fórmula: aqui os parênteses retos só se trocam (por `&#91;`) onde fazem falta.
+   * como `a\[i\]`, e para o `notes.js` isso é uma fórmula: aqui os parênteses retos só se trocam (por `&#91;`) onde fazem falta,
+   * e a barra antes de um parêntese é `&#92;`. Um endereço fica inteiro: um `\_` lá dentro era outro endereço.
    */
   function escaparTexto(original, t) {
-    const [ABRE, FECHA, ABRE_FORTE, FECHA_FORTE] = ["\u{10FF28}", "\u{10FF29}", "\u{10FF2A}", "\u{10FF2B}"];
+    let saida = "";
+    for (let onde = t.search(/https?:\/\//); onde >= 0; onde = t.search(/https?:\/\//)) {
+      const url = enderecoEm(t.slice(onde)) || t.slice(onde, onde + 8);
+      saida += escaparPalavras(original, t.slice(0, onde)) + url;
+      t = t.slice(onde + url.length);
+      // O resto já não é um princípio de linha.
+      if (t) return saida + SEGUE + escaparTexto(original, t);
+    }
+    return saida + escaparPalavras(original, t);
+  }
+
+  function escaparPalavras(original, t) {
+    const [ABRE, FECHA, ABRE_FORTE, BARRA] = ["\u{10FF28}", "\u{10FF29}", "\u{10FF2A}", "\u{10FF2B}"];
     const marcado = t
-      .replace(ERA_LINK, (c) => c.replace("[", ABRE_FORTE).replace("]", FECHA_FORTE))
+      .replace(ERA_LINK, ABRE_FORTE).replace(/\\(?=[()[\]]|\u{10FF2A})/gu, BARRA)
       .replaceAll("[", ABRE).replaceAll("]", FECHA);
     return original(marcado)
       .replace(/<(?=\/?[a-zA-Z][^<>]*>|!|\?)/g, "\\<").replace(/&(?=#?\w+;)/g, "\\&")
-      .replaceAll(ABRE, "[").replaceAll(FECHA, "]").replaceAll(ABRE_FORTE, "&#91;").replaceAll(FECHA_FORTE, "&#93;");
+      .replaceAll(ABRE, "[").replaceAll(FECHA, "]").replaceAll(ABRE_FORTE, "&#91;").replaceAll(BARRA, "&#92;");
   }
 
   /** A das tabelas não escapa os `|` do texto, e a linha ficava com colunas a mais. Os das fórmulas não contam. */
@@ -306,8 +347,18 @@
         postas = true;
         return turndown.call(s, html);
       };
+      servico = s;
       return s;
     };
+  }
+
+  let servico = null;
+  const depois = (md) => md.replace(new RegExp(`${SEGUE}+(?:\\\\(?=[-+=#>~]))?`, "gu"), "").replaceAll(LINHA, "").replaceAll(RESUMO, "");
+
+  /** Um bocado da página em Markdown, com o conversor do `notes.js` (que ele só faz quando precisa) e as regras daqui. */
+  function paraMarkdown(html) {
+    if (!servico) obterMarkdown();
+    return depois(servico.turndown(html));
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -315,7 +366,5 @@
     window.TurndownService = conversorDoWindows(window.TurndownService);
   }, { once: true });
 
-  Object.defineProperty(window, "htmlDasNotas", {
-    value: Object.freeze({ antes: protegerCifroes, depois: (md) => md.replace(new RegExp(`${SEGUE}+(?:\\\\(?=[-+=#>~]))?`, "gu"), "").replaceAll(LINHA, "").replaceAll(RESUMO, "") }),
-  });
+  Object.defineProperty(window, "htmlDasNotas", { value: Object.freeze({ ETIQUETA, RESERVADOS, MARCAS, texto, depois, paraMarkdown }) });
 })();

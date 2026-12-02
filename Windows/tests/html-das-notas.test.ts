@@ -25,6 +25,13 @@ const escrever = (t: string) => {
   r.append(novo);
   novo.dispatchEvent(new p.janela.Event("input", { bubbles: true }));
 };
+/** O que fica dos apontamentos se todos os blocos forem refeitos a partir da página, como os que se mudam. */
+const refazer = (md: string): string => {
+  abrir(md);
+  pedir("editar", true);
+  for (const e of p.documento.querySelectorAll("[data-b]")) e.removeAttribute("data-b");
+  return pedir("markdown", "a");
+};
 /** Abre, escreve noutro sítio e devolve o que se gravava, sem o que se escreveu. */
 const editar = (md: string) => {
   abrir(md);
@@ -70,7 +77,7 @@ describe("uma etiqueta no meio do texto não leva nada com ela", () => {
     expect(editar(md)).toBe(md);
   });
 
-  it.each(["<title>", "</title>", "List<Object> e vector<int>", "<b>não é negrito</b>", "<!-- não é um comentário -->", "<br>", "<script>alert(1)</script>", "<?php echo 1 ?>", "a < b e c > d", "&lt;b&gt; e &amp;", "a[i] e [ver slide]", "[x](y) e ![x](y) e [x][y]", "\\\\[x\\\\]"])(
+  it.each(["<title>", "</title>", "List<Object> e vector<int>", "<b>não é negrito</b>", "<!-- não é um comentário -->", "<br>", "<script>alert(1)</script>", "<?php echo 1 ?>", "a < b e c > d", "&lt;b&gt; e &amp;", "a[i] e [ver slide]", "[x](y) e ![x](y) e [x][y]", "\\\\[x\\\\]", "\\\\(x\\\\)", "regex \\\\(a\\\\) ou \\\\(b\\\\)", "ver https://x.pt/a_b e https://x.pt/c*d*e?f=[1]", "@@MATH0@@"])(
     "o que se escreve no editor fica: %s",
     (t) => {
       abrir("# A\n");
@@ -83,6 +90,8 @@ describe("uma etiqueta no meio do texto não leva nada com ela", () => {
       expect(r.textContent).toContain("Última linha.");
       // E gravar outra vez já não muda nada.
       expect(editar(gravado)).toBe(gravado);
+      expect(refazer(gravado)).toBe(gravado);
+      expect(abrir(refazer(refazer(gravado))).textContent).toContain(`Antes ${t} depois`);
     },
   );
 
@@ -123,6 +132,8 @@ describe("o HTML que se aceita volta ao ficheiro como estava", () => {
     ["instruções e declarações", "Um <?php $a = 1; $b = 2; ?> e <!DOCTYPE html> e <![CDATA[ $x$ ]]> dois.\n"],
   ])("%s", (_, md) => {
     expect(editar(md)).toBe(md);
+    // E também quando o próprio bloco se muda.
+    expect(refazer(md)).toBe(md);
   });
 
   it("desenha_se_o_que_se_aceita_e_so_com_os_atributos_que_se_conhecem", () => {

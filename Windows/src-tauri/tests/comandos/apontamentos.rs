@@ -17,7 +17,7 @@ fn versao(b: &Banco, aula: &Path) -> Option<String> {
 }
 
 fn editar(aula: &Path, texto: &str, versao: Option<String>) -> PedidoGuardar {
-    PedidoGuardar { aula: s(aula), texto: texto.into(), versao, repor: false, editado_em: None }
+    PedidoGuardar { aula: s(aula), texto: texto.into(), versao, repor: false, editado_em: None, copiar: false }
 }
 
 fn md(aula: &Path) -> String {
@@ -88,7 +88,7 @@ fn descartar_repoe_o_original_e_a_data_da_edicao() {
     let descartar = || {
         let antes = b.app.aula(&s(&a)).unwrap().apontamentos.unwrap();
         let g = b.app.guardar_apontamentos(editar(&a, "# Um\n", Some(antes.versao))).unwrap();
-        let repor = PedidoGuardar { aula: s(&a), texto: antes.texto.clone(), versao: Some(g.versao), repor: true, editado_em: antes.editado_em.clone() };
+        let repor = PedidoGuardar { aula: s(&a), texto: antes.texto.clone(), versao: Some(g.versao), repor: true, editado_em: antes.editado_em.clone(), copiar: false };
         b.app.guardar_apontamentos(repor).unwrap();
         assert_eq!(md(&a), antes.texto);
         antes.editado_em
@@ -137,6 +137,68 @@ fn o_que_chegou_de_fora_igual_ao_que_se_escreveu_nao_e_conflito() {
     escrever(&a.join("apontamentos.md"), "# Igual\n");
     let g = b.app.guardar_apontamentos(editar(&a, "# Igual\n", v)).unwrap();
     assert_eq!((g.conflito, conflitos(&a).len()), (None, 0));
+}
+
+/// A página não soube separar os blocos: antes da primeira gravação, o que lá estava fica ao lado.
+#[test]
+fn com_copia_o_original_fica_ao_lado_antes_de_se_gravar() {
+    let b = banco();
+    let a = com_apontamentos(&b);
+    let copiar = |texto: &str| {
+        let v = versao(&b, &a);
+        b.app.guardar_apontamentos(PedidoGuardar { copiar: true, ..editar(&a, texto, v) }).unwrap()
+    };
+    let g = copiar("# Um\n");
+    assert_eq!((g.copia.as_deref(), g.conflito), (Some("apontamentos.antes-de-editar.md"), None));
+    assert_eq!(ler_texto(&a.join("apontamentos.antes-de-editar.md")).unwrap(), ANTES);
+    // Outra edição não apaga a cópia da anterior; a mesma não se repete.
+    assert_eq!(copiar("# Dois\n").copia.as_deref(), Some("apontamentos.antes-de-editar (2).md"));
+    escrever(&a.join("apontamentos.md"), ANTES);
+    assert_eq!(copiar("# Três\n").copia.as_deref(), Some("apontamentos.antes-de-editar.md"));
+    assert_eq!(md(&a), "# Três\n");
+    // Sem o pedir, não há cópia nenhuma.
+    let v = versao(&b, &a);
+    assert_eq!(b.app.guardar_apontamentos(editar(&a, "# Quatro\n", v)).unwrap().copia, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn se_a_copia_nao_se_faz_os_apontamentos_nao_se_trocam() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = banco();
+    let a = com_apontamentos(&b);
+    let v = versao(&b, &a);
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o500)).unwrap();
+    let r = b.app.guardar_apontamentos(PedidoGuardar { copiar: true, ..editar(&a, "# Um\n", v) });
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o700)).unwrap();
+    if r.is_ok() {
+        return; // quem corre como administrador escreve na mesma
+    }
+    assert_eq!(md(&a), ANTES);
+}
+
+/// A marca do Bloco de Notas não vai para a página e volta ao ficheiro.
+#[test]
+fn a_marca_do_bloco_de_notas_fica_no_ficheiro() {
+    let b = banco();
+    let a = com_apontamentos(&b);
+    fs::write(a.join("apontamentos.md"), "\u{feff}# A\r\n").unwrap();
+    let v = versao(&b, &a);
+    let g = b.app.guardar_apontamentos(editar(&a, "# A\r\n\r\nb\r\n", v)).unwrap();
+    assert_eq!(fs::read(a.join("apontamentos.md")).unwrap(), "\u{feff}# A\r\n\r\nb\r\n".as_bytes());
+    assert_eq!((Some(g.versao), g.conflito), (versao(&b, &a), None));
+}
+
+/// Um ficheiro que não é UTF-8 não se consegue devolver igual: guarda-se uma cópia dele, mesmo sem se pedir.
+#[test]
+fn um_ficheiro_que_nao_e_utf8_fica_copiado_antes_de_se_gravar() {
+    let b = banco();
+    let a = com_apontamentos(&b);
+    let latin1 = b"# Deriva\xE7\xE3o\n";
+    fs::write(a.join("apontamentos.md"), latin1).unwrap();
+    let v = versao(&b, &a);
+    let g = b.app.guardar_apontamentos(editar(&a, "# Derivação\n", v)).unwrap();
+    assert_eq!(fs::read(a.join(g.copia.unwrap())).unwrap(), latin1);
 }
 
 #[test]

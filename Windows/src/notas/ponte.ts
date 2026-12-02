@@ -54,6 +54,8 @@ export interface EventosDasNotas {
   tecla: Tecla;
   ligacao: string;
   saiu: null;
+  /** A página não sabe de que bloco da fonte é cada coisa: o que se gravar vem todo refeito (ver `blocos.js`). */
+  semBlocos: null;
   /** Este documento já está desenhado na página; "" se ela vai abrir outra vez. */
   desenhada: string;
 }
@@ -198,7 +200,8 @@ export class Notas {
   async editar(ligar: boolean, documento?: string): Promise<void> {
     this.aEditar = ligar ? (documento ?? this.mostrado?.documento ?? null) : null;
     try {
-      await this.pedirDe(documento ?? null, "editar", ligar, documento ?? null);
+      const r = await this.pedirDe<unknown>(documento ?? null, "editar", ligar, documento ?? null);
+      if (ligar && campos(r).porBlocos !== true) this.avisar("semBlocos", null);
     } catch (e) {
       if (ligar) this.aEditar = null;
       throw e;
@@ -314,7 +317,7 @@ export class Notas {
     this.porMostrar ??= this.mostrado;
     this.desenhar();
     const editar = this.aEditar !== null && this.aEditar === this.mostrado?.documento && !aEspera.some(([, p]) => p.nome === "editar");
-    if (editar) this.semResposta("editar", true, this.aEditar);
+    if (editar) this.editar(true, this.aEditar!).catch(() => undefined);
     aEspera.forEach(([id, p]) => this.mandarPedido(id, p));
   }
 
