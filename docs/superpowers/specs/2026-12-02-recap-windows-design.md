@@ -96,6 +96,8 @@ Usa o Claude Code instalado no PC, com os argumentos de `ClaudeCodeClient.swift`
 
 As três colunas do Mac: cadeiras, aulas, e a aula com os apontamentos e o painel Estudo. Menus e atalhos à maneira do Windows (Ctrl em vez de ⌘). Tema claro e escuro conforme o sistema.
 
+Nas listas, um ícone pequeno de documento marca as aulas com PDFs do professor e um de livro as cadeiras com guia de estudo (pedido do Daniel a 2 dez, também para o Mac, numa branch à parte).
+
 ```
 ┌───────────────┬──────────────────┬─────────────────────────────┬──────────────┐
 │ Início        │ Procurar…        │ Aula 4 · Derivadas          │ Estudo       │

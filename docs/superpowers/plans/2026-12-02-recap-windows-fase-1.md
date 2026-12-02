@@ -87,9 +87,10 @@
 
 **Interfaces:** Consumes Task 2. Produces
 - `struct Biblioteca`, `Biblioteca::abrir(raiz: PathBuf) -> Self`, `cursos(&self) -> Vec<Curso>`, `cadeiras(&self, curso: &str) -> Vec<Cadeira>` (aulas por data, a mais recente primeiro), `criar_aula(&self, curso: &str, cadeira: &str, titulo: &str, data: DateTime<Local>, video: Option<&Path>) -> Result<PathBuf, ErroDisco>`, `criar_cadeira(&self, curso: &str, nome: &str)`, `marcar_revista(&self, aula: &Path, bool)`, `preferencias(&self, curso: &str) -> DefinicoesPartilhadas`, `numero_da_aula(&self, aula: &Path) -> usize`
+- `Aula.tem_pdfs: bool` (há `slides-professor.pdf` ou `slides-professor-N.pdf`) e `Cadeira.tem_guia: bool` (há `programa.pdf`)
 - `fn procurar(&[Aula], termo: &str) -> Vec<Resultado>`, com `Resultado { aula, origem: Titulo|Apontamentos|Transcricao, trecho, inicio: Option<f64> }`
 
-- [ ] **Step 1:** testes: curso na raiz e em `_recap/cursos/Fintech360`; `_recap` nunca aparece como cadeira; pastas sem `aula.json` ignoradas; `concluido` lido de `curso.json`; `procurar("funcao")` encontra "Função" e "FUNÇÃO"; todas as palavras têm de estar na linha; máximo 4 por aula e 200 no total; `nfd_e_longo`: uma aula em `Cálculo` escrito em NFD e com caminho de 300 caracteres lê-se e grava-se (Review Focus 5; no Windows com o prefixo `\\?\`).
+- [ ] **Step 1:** testes: curso na raiz e em `_recap/cursos/Fintech360`; `_recap` nunca aparece como cadeira; pastas sem `aula.json` ignoradas; `concluido` lido de `curso.json`; `procurar("funcao")` encontra "Função" e "FUNÇÃO"; todas as palavras têm de estar na linha; máximo 4 por aula e 200 no total; `tem_pdfs` e `tem_guia` verdadeiros só com esses ficheiros; `nfd_e_longo`: uma aula em `Cálculo` escrito em NFD e com caminho de 300 caracteres lê-se e grava-se (Review Focus 5; no Windows com o prefixo `\\?\`).
 - [ ] **Step 2:** falham. **Step 3:** implementar, com cache da procura por data de modificação. **Step 4:** passam. Commit `Windows: biblioteca e procura`.
 
 ### Task 4: Motor do Whisper e modelos
@@ -169,7 +170,7 @@
 
 **Interfaces:** Produces comandos Tauri `cursos`, `cadeiras`, `criar_aula`, `importar_video`, `fila_estado`, `fila_cancelar`, `fila_repetir`, `marcar_revista`, `procurar`, `preparacao`; eventos `fila` e `pasta-mudou`; `api.ts` com uma função por comando; `simulado.ts` responde a todos no browser, com aulas inventadas.
 
-- [ ] **Step 1:** testes com `simulado.ts`: as três colunas da spec; por rever e revista; seletor de curso só com mais de um; arrastar um `.mp4` abre "Importar vídeo" com título `Aula N` e a cadeira aberta; procurar mostra o trecho; erro de um job aparece com "Tentar de novo".
+- [ ] **Step 1:** testes com `simulado.ts`: as três colunas da spec; por rever e revista; seletor de curso só com mais de um; arrastar um `.mp4` abre "Importar vídeo" com título `Aula N` e a cadeira aberta; procurar mostra o trecho; erro de um job aparece com "Tentar de novo"; a aula com PDFs tem um ícone de documento ("Tem PDFs do professor") e a cadeira com guia um ícone de livro ("Tem guia de estudo"), as outras não.
 - [ ] **Step 2:** falham. **Step 3:** implementar, com claro e escuro por `prefers-color-scheme` e Ctrl+O, Ctrl+F, Ctrl+, e F5. "Preparar o Recap" tem dois passos: sessão no Claude e modelo.
 - [ ] **Step 4:** testes passam; conferir no browser em claro e escuro, a 1280 e a 900 px. Commit `Windows: janela principal`.
 
