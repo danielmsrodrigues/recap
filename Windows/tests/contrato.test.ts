@@ -9,10 +9,10 @@ const raiz = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const ler = (f: string) => readFileSync(join(raiz, f), "utf8");
 const camelo = (s: string) => s.replace(/_(\w)/g, (_, l: string) => l.toUpperCase());
 
-const dto = ler("src-tauri/src/dto.rs");
-const tipos = ler("src/tipos.ts");
-const api = ler("src/api.ts");
-const comandos = ler("src-tauri/src/comandos.rs");
+const dto = ler("src-tauri/src/dto.rs") + ler("src-tauri/src/dto_ajustes.rs");
+const tipos = ler("src/tipos.ts") + ler("src/tipos-ajustes.ts");
+const api = ler("src/api.ts") + ler("src/api-ajustes.ts");
+const comandos = ler("src-tauri/src/comandos.rs") + ler("src-tauri/src/comandos_ajustes.rs");
 const lib = ler("src-tauri/src/lib.rs");
 
 const camposRust = (nome: string) => {
@@ -36,6 +36,8 @@ describe("o contrato com o Rust", () => {
     ["PedidoImportar", "PedidoImportar"], ["PedidoAula", "PedidoAula"], ["ImportadaDto", "Importada"], ["ResultadoDto", "Resultado"],
     ["EstadoFilaDto", "EstadoFila"], ["EstudoDto", "Estudo"], ["PerguntaDto", "Pergunta"], ["CitacaoDto", "Citacao"], ["MaterialDto", "Material"],
     ["PedidoPergunta", "PedidoPergunta"], ["PedidoEstudoDto", "PedidoEstudo"], ["JuntadosDto", "Juntados"], ["JobDto", "Job"], ["EtapaDto", "Etapa"], ["PreparacaoDto", "Preparacao"],
+    ["DefinicoesDto", "Definicoes"], ["OpcaoDto", "Opcao"], ["ModeloDto", "Modelo"], ["PedidoDefinicoes", "PedidoDefinicoes"], ["PastaPropostaDto", "PastaProposta"],
+    ["PreferenciasDto", "Preferencias"], ["PedidoPreferencias", "PedidoPreferencias"], ["CadeiraEditavelDto", "CadeiraEditavel"], ["PedidoCadeira", "PedidoCadeira"], ["DestinoDto", "Destino"],
   ])("%s e %s têm os mesmos campos", (rust, ts) => {
     expect(camposRust(rust).length).toBeGreaterThan(0);
     expect(campos(ts)).toEqual(camposRust(rust));
@@ -50,12 +52,12 @@ describe("o contrato com o Rust", () => {
   );
 
   it("cada_comando_existe_dos_dois_lados_com_os_mesmos_argumentos", () => {
-    const registados = [...lib.matchAll(/comandos::(\w+),/g)].map((m) => m[1]).sort();
+    const registados = [...lib.matchAll(/comandos(?:_\w+)?::(\w+),/g)].map((m) => m[1]).sort();
     const pedidos = [...api.matchAll(/invoke\("(\w+)"(?:, \{ ([^}]*) \})?\)/g)];
     expect(pedidos.map((m) => m[1]).sort()).toEqual(registados);
     for (const [, nome, argumentos] of pedidos) {
       const assinatura = new RegExp(`pub async fn ${nome}\\(([^)]*)\\)`).exec(comandos)![1];
-      const doRust = [...assinatura.matchAll(/(\w+): (?!App<|WebviewWindow)/g)].map((m) => camelo(m[1])).sort();
+      const doRust = [...assinatura.matchAll(/(\w+): (?!App<|AppHandle|WebviewWindow)/g)].map((m) => camelo(m[1])).sort();
       expect((argumentos ?? "").split(", ").filter(Boolean).sort(), nome).toEqual(doRust);
     }
   });

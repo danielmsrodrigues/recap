@@ -1,6 +1,7 @@
 // O painel Estudo (perguntas e exercícios) e os materiais da aula aberta: o estado e o que se pode fazer. Os pedidos ao Claude
 // vivem no Recap; aqui só se pergunta por eles.
 
+import { exportar } from "./ajustes";
 import { erroUi } from "./api";
 import { markdownDaConversa, PERGUNTA_SOBRE_TRECHO } from "./conversa";
 import { ativo, lembrar, umDeCadaVez, type Loja } from "./estado";
@@ -70,6 +71,10 @@ export class PainelEstudo {
     n.em("timestamp", (tempo) => this.mostrarNaAula((chave) => loja.abrirAula(chave, { tempo })));
     n.em("seccao", (l) => this.mostrarNaAula((chave) => loja.abrirLigacaoDaAula(chave, l)));
     n.em("apagar", (id) => this.apagar(id));
+    n.em("guardarPDF", (i) => {
+      const [aula, p] = [this.aula(), this.dados()?.perguntas[i]];
+      if (aula && p) void exportar(loja, aula, true, p.id);
+    });
   }
 
   get e(): EstadoEstudo {
@@ -246,13 +251,19 @@ export class PainelEstudo {
   impedimento(): { texto: string; acao: string | null; ao: () => void } | null {
     const { preparacao, fila } = this.loja.e;
     const claude = preparacao?.claude;
-    if (claude && !claude.pronto) {
-      const texto = claude.erro ?? (claude.instalado ? "Falta iniciar sessão no Claude: sem ela não há respostas." : "Falta instalar o Claude Code: é ele que responde.");
-      return { texto, acao: "Preparar o Recap", ao: () => this.loja.abrirPreparar() };
+    if (claude && (!claude.instalado || (claude.pelaApi && !claude.pronto))) {
+      return { texto: claude.erro ?? "Falta instalar o Claude Code: é ele que responde.", acao: "Preparar o Recap", ao: () => this.loja.abrirPreparar() };
     }
     if (fila.pausa) return { texto: fila.pausa, acao: "Tentar de novo", ao: () => void this.loja.tentar(() => this.loja.api.filaRetomar()) };
     if (this.aula()?.temTranscricao === false) return { texto: "Esta aula ainda não tem transcrição, e é dela que vêm as respostas.", acao: null, ao: () => undefined };
     return null;
+  }
+
+  /** Pode não haver sessão no Claude, mas também podemos não a ver: avisa-se, e o pedido segue. */
+  duvida(): string | null {
+    const claude = this.loja.e.preparacao?.claude;
+    if (!claude || claude.pronto || this.impedimento()) return null;
+    return claude.erro ?? "Parece que falta iniciar sessão no Claude. Podes perguntar na mesma: se faltar, o Claude diz.";
   }
 
   podePerguntar(): boolean {
@@ -428,7 +439,7 @@ export class PainelEstudo {
       tipo: "confirmar",
       titulo: `Remover "${m.nome}"?`,
       paragrafos: [
-        "O ficheiro vai para a Reciclagem, de onde o podes recuperar.",
+        "O ficheiro vai para a Reciclagem, de onde o podes recuperar. Num disco sem Reciclagem (uma pasta de rede, por exemplo), o Windows pergunta se é para o apagar de vez.",
         ...(m.tipo === "pdf" && aula.temApontamentos && !m.id.startsWith("materiais/") ? ["As páginas dele que aparecem nos apontamentos deixam de se ver."] : []),
       ],
       sim: "Remover",

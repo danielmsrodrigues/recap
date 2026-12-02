@@ -4,6 +4,7 @@ mod comum;
 
 use chrono::{Local, Utc};
 use comum::*;
+use nucleo::biblioteca::alterar_cadeira;
 use nucleo::*;
 use std::fs;
 use std::path::Path;
@@ -783,4 +784,69 @@ fn criar_pasta_livre_nao_cria_a_cadeira_em_falta() {
     let p = Pasta::nova();
     assert!(criar_pasta_livre("x", &p.caminho("nao-existe")).is_err());
     assert!(!p.caminho("nao-existe").exists());
+}
+
+// ---------------------------------------------------------------------------
+// Mudar as preferências do curso e a cadeira
+// ---------------------------------------------------------------------------
+
+#[test]
+fn as_preferencias_do_curso_so_se_gravam_quando_alguem_as_muda() {
+    let p = Pasta::nova();
+    let b = Biblioteca::abrir(p.0.clone());
+    let f = p.caminho("_recap/definicoes.json");
+    assert_eq!(b.preferencias("").definicoes, DefinicoesPartilhadas::por_defeito());
+    // Pôr o que já lá está não é mudar.
+    assert_eq!(b.alterar_preferencias("", |d| d.idioma_aulas = "es".into()).unwrap(), None);
+    assert!(!p.caminho("_recap").exists());
+
+    assert_eq!(b.alterar_preferencias("", |d| d.idioma_aulas = "pt".into()).unwrap(), Some(f.clone()));
+    assert_eq!(b.preferencias("").definicoes.idioma_aulas, "pt");
+}
+
+#[test]
+fn mudar_uma_preferencia_mantem_os_campos_e_os_valores_que_nao_se_conhecem() {
+    let p = Pasta::nova();
+    let f = p.caminho("_recap/definicoes.json");
+    escrever(&f, r#"{"idiomaAulas":"ca","organizacao":"porCreditos","futuro":{"a":1.50}}"#);
+    Biblioteca::abrir(p.0.clone()).alterar_preferencias("", |d| d.contexto_curso = "Física".into()).unwrap();
+    let texto = fs::read_to_string(&f).unwrap();
+    for parte in ["\"ca\"", "\"porCreditos\"", "1.50", "\"Física\""] {
+        assert!(texto.contains(parte), "{texto}");
+    }
+}
+
+#[test]
+fn preferencias_que_nao_se_leem_nao_se_substituem() {
+    let p = Pasta::nova();
+    let f = p.caminho("_recap/definicoes.json");
+    escrever(&f, "{ a meio");
+    let b = Biblioteca::abrir(p.0.clone());
+    assert!(b.alterar_preferencias("", |d| d.idioma_aulas = "pt".into()).is_err());
+    assert_eq!(fs::read_to_string(&f).unwrap(), "{ a meio");
+    // Um curso que já não existe não volta por causa disto.
+    assert!(b.alterar_preferencias("Mestrado", |d| d.idioma_aulas = "pt".into()).is_err());
+    assert!(!p.caminho("_recap/cursos").exists());
+}
+
+#[test]
+fn mudar_a_cadeira_mantem_o_que_nao_se_conhece_e_recusa_se_nao_se_le() {
+    let p = Pasta::nova();
+    let cadeira = p.caminho("Álgebra");
+    let f = cadeira.join("cadeira.json");
+    escrever(&f, r#"{"glossario":"a","regiaoIgnorar":"nova","semestre":{"ano":2,"numero":1,"x":1},"futuro":1.50}"#);
+    alterar_cadeira(&cadeira, |m| (m.glossario, m.cor) = ("autovalor = valor próprio\n".into(), Some(3))).unwrap();
+    let texto = fs::read_to_string(&f).unwrap();
+    for parte in ["\"nova\"", "\"x\": 1", "1.50", "autovalor = valor próprio", "\"cor\": 3"] {
+        assert!(texto.contains(parte), "{texto}");
+    }
+    escrever(&f, "{ a meio");
+    assert!(alterar_cadeira(&cadeira, |m| m.cor = None).is_err());
+    assert_eq!(fs::read_to_string(&f).unwrap(), "{ a meio");
+    // Sem ficheiro (uma pasta feita à mão), cria-se; sem a pasta, não.
+    fs::remove_file(&f).unwrap();
+    alterar_cadeira(&cadeira, |m| m.cor = Some(1)).unwrap();
+    assert!(f.exists());
+    assert!(alterar_cadeira(&p.caminho("Não há"), |m| m.cor = Some(1)).is_err());
+    assert!(!p.caminho("Não há").exists());
 }

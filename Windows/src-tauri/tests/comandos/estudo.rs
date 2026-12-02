@@ -200,13 +200,81 @@ fn sem_se_lerem_as_perguntas_anteriores_nem_se_pergunta_ao_claude() {
 }
 
 #[test]
-fn sem_sessao_ou_com_o_claude_em_pausa_diz_se_antes_de_enviar() {
+fn sem_se_ver_a_sessao_pede_se_na_mesma_e_a_fila_tambem() {
     let b = banco();
     let a = pronta(&b, 1);
     b.sistema.sessao.store(false, SeqCst);
-    let e = perguntar(&b, &a, "Porquê?").unwrap_err();
-    assert_eq!(e.codigo, "semClaude");
-    assert!(e.mensagem.contains("sessão"), "{}", e.mensagem);
+    b.servicos.claude.responder(resposta("R."));
+    perguntar(&b, &a, "Porquê?").unwrap();
+    acabar(&b, &a);
+    b.servicos.claude.responder(resposta("# Exercícios"));
+    b.app.gerar_exercicios(&s(&a)).unwrap();
+    acabar(&b, &a);
+    b.servicos.claude.responder(resposta("# Notas"));
+    b.app.gerar_apontamentos(&s(&a)).unwrap();
+    ate("a fila acabar", || b.job_da(&s(&a)).estado == "concluido");
+}
+
+#[test]
+fn sem_mudar_de_pasta_a_meio_de_uma_resposta_nem_com_uma_por_guardar() {
+    let b = banco();
+    let a = pronta(&b, 1);
+    let outra = b.pasta.caminho("Outras");
+    fs::create_dir_all(&outra).unwrap();
+    b.app.propor_pasta(outra).unwrap();
+    let recusada = |com: &str| {
+        let e = b.app.mudar_pasta(false).unwrap_err();
+        assert!(e.codigo == "ocupada" && e.mensagem.contains(com), "{e:?}");
+    };
+    let portao = com_portao(&b);
+    b.app.gerar_exercicios(&s(&a)).unwrap();
+    portao.esperar_chegada();
+    recusada("Espera que o Claude acabe");
+    assert!(b.app.cancelar_estudo(&s(&a), "exercicios").unwrap());
+    b.servicos.claude.responder(resposta("Paga."));
+    perguntar(&b, &a, "Porquê?").unwrap();
+    ate("chegar ao Claude", || b.servicos.claude.pedidos.lock().unwrap().len() == 2);
+    escrever(&a.join("perguntas.json"), "a meio de chegar");
+    portao.abrir();
+    assert_eq!(falhou(&b, &a).estado, "porGuardar");
+    recusada("falta gravar");
+    b.app.esquecer_estudo(&s(&a), "pergunta").unwrap();
+    // Uma falhada não impede, e sai com a pasta dela.
+    perguntar(&b, &a, "Outra?").unwrap();
+    assert_eq!(falhou(&b, &a).estado, "falhou");
+    b.app.mudar_pasta(false).unwrap();
+    assert!(pedidos(&b, &a).is_empty());
+}
+
+#[test]
+fn uma_resposta_pedida_em_pdf_guarda_se_com_o_nome_do_titulo_dela() {
+    let b = banco();
+    let a = pronta(&b, 1);
+    escrever(&a.join("apontamentos.md"), "# Notas");
+    for r in ["<!-- pdf -->\n\n# Regras: as 3\n\nTexto.", "Normal."] {
+        b.servicos.claude.responder(resposta(r));
+        perguntar(&b, &a, "?").unwrap();
+        acabar(&b, &a);
+    }
+    let l = b.app.estudo(&s(&a)).unwrap().perguntas;
+    assert_eq!(b.app.nome_da_resposta(&s(&a), &l[0].id).unwrap(), "Regras- as 3.pdf");
+    assert_eq!(b.app.nome_da_resposta(&s(&a), &l[1].id).unwrap_err().codigo, "exportar");
+    let f = b.pasta.caminho("regras.pdf");
+    let d = b.app.escolhido_para_resposta(&s(&a), &l[0].id, f.clone()).unwrap();
+    b.app
+        .exportar_pdf(&d.id, &|md, _| {
+            assert_eq!(md, "# Regras: as 3\n\nTexto.");
+            Ok(b"%PDF-1.7".to_vec())
+        })
+        .unwrap();
+    assert_eq!(fs::read(f).unwrap(), b"%PDF-1.7");
+    assert!(!a.join("apontamentos.pdf").exists(), "esse é só o dos apontamentos");
+}
+
+#[test]
+fn sem_claude_code_ou_com_ele_em_pausa_diz_se_antes_de_enviar() {
+    let b = banco();
+    let a = pronta(&b, 1);
     *b.sistema.claude.lock().unwrap() = None;
     assert_eq!(b.app.gerar_exercicios(&s(&a)).unwrap_err().codigo, "semClaude");
 
@@ -317,7 +385,7 @@ fn abrir_e_remover_um_material_so_os_que_estao_na_lista() {
         assert!(b.app.remover_material(&s(&a), mau).is_err(), "{mau}");
     }
     let abertos = b.sistema.ficheiros.lock().unwrap().clone();
-    assert_eq!(abertos, [(a.join("materiais/dados.csv"), false), (a.join("materiais/script.js"), true)]);
+    assert_eq!(abertos, [(a.join("materiais/dados.csv"), Abrir::NaApp), (a.join("materiais/script.js"), Abrir::ComoTexto)]);
 
     *b.sistema.sem_lixo.lock().unwrap() = Some("o disco não tem Reciclagem".into());
     let e = b.app.remover_material(&s(&a), "materiais/dados.csv").unwrap_err();

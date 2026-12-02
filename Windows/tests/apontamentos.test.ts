@@ -293,7 +293,7 @@ describe("procurar nos apontamentos", () => {
     await teclaNaPagina("F5");
     expect(api.chamadas.slice(antes).some((c) => c.nome === "atualizar")).toBe(true);
     await teclaNaPagina(",", { ctrlKey: true });
-    expect(tituloDaFolha()).toBe("Preparar o Recap");
+    expect(tituloDaFolha()).toBe("Definições");
   });
 
   it("um_resultado_da_procura_global_abre_a_aula_nessa_passagem", async () => {

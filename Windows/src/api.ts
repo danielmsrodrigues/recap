@@ -1,5 +1,6 @@
 // Tudo o que a interface pede ao Recap: uma função por comando. Na app é o Tauri; num browser (`npm run dev`), o simulado.
 
+import { ajustesTauri, type ApiAjustes } from "./api-ajustes";
 import type {
   Arranque, AulaAberta, Cadeiras, Caminho, Curso, ErroUi, EstadoFila, Estudo, Guardados, Importada, Juntados, MotivoFecho, PedidoAula, PedidoEstudo, PedidoGuardar,
   PedidoImportar, PedidoPergunta, Preparacao, Resultado, TipoDePedido, Videos,
@@ -18,7 +19,7 @@ export interface Eventos {
   "fecho-pedido": MotivoFecho;
 }
 
-export interface Api {
+export interface Api extends ApiAjustes {
   ouvir<E extends keyof Eventos>(evento: E, f: (dados: Eventos[E]) => void): Promise<() => void>;
 
   arranque(): Promise<Arranque>;
@@ -134,6 +135,7 @@ async function apiTauri(): Promise<Api> {
     modeloCancelar: () => invoke("modelo_cancelar"),
     fechoVisto: () => invoke("fecho_visto"),
     fechar: (sim) => invoke("fechar", { sim }),
+    ...ajustesTauri(invoke),
   };
 }
 

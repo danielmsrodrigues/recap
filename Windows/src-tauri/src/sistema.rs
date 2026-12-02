@@ -12,6 +12,16 @@ pub struct Cores {
     pub escuro: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Abrir {
+    /// Na app dele.
+    NaApp,
+    /// No Bloco de Notas: o que o Windows corria (um `.js`, por exemplo) só se lê.
+    ComoTexto,
+    /// Escolhido no Explorador.
+    NaPasta,
+}
+
 pub trait Sistema: Send + Sync {
     fn procurar_claude(&self, caminho: &str) -> Option<PathBuf>;
     /// Corre-o (até 10 s). `None` se não respondeu.
@@ -24,8 +34,8 @@ pub trait Sistema: Send + Sync {
     fn mostrar_pasta(&self, pasta: &Path) -> Result<(), String>;
     /// Abre um endereço http(s), já confirmado, no browser.
     fn abrir_ligacao(&self, url: &str) -> Result<(), String>;
-    /// Abre um ficheiro no programa dele ou, com `como_texto`, no Bloco de Notas.
-    fn abrir_ficheiro(&self, ficheiro: &Path, como_texto: bool) -> Result<(), String>;
+    /// Abre um ficheiro. Quem chama já confirmou que não é um programa, ou pede `Abrir::ComoTexto`.
+    fn abrir_ficheiro(&self, ficheiro: &Path, como: Abrir) -> Result<(), String>;
     /// Manda um ficheiro ou uma pasta para a Reciclagem. Se não der, não se apaga nada.
     fn para_o_lixo(&self, caminho: &Path) -> Result<(), String>;
 }
@@ -67,8 +77,8 @@ impl Sistema for SistemaReal {
         crate::plataforma::abrir_ligacao(url)
     }
 
-    fn abrir_ficheiro(&self, ficheiro: &Path, como_texto: bool) -> Result<(), String> {
-        crate::plataforma::abrir_ficheiro(ficheiro, como_texto)
+    fn abrir_ficheiro(&self, ficheiro: &Path, como: Abrir) -> Result<(), String> {
+        crate::plataforma::abrir_ficheiro(ficheiro, como)
     }
 
     fn para_o_lixo(&self, caminho: &Path) -> Result<(), String> {

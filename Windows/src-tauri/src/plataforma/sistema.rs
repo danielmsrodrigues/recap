@@ -3,7 +3,7 @@
 
 use super::audio::{sem_prefixo_longo, FonteMediaFoundation};
 use super::pdf::PaginasWindows;
-use crate::sistema::Cores;
+use crate::sistema::{Abrir, Cores};
 use nucleo::slides::PaginasPdf;
 use nucleo::transcricao::{ErroAudio, FonteAudio};
 use std::any::Any;
@@ -15,8 +15,8 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitiali
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::UI::Shell::{
-    FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, ShellExecuteW, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-    FOF_SILENT, FOF_WANTNUKEWARNING,
+    FileOperation, IFileOperation, ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, ShellExecuteW, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::UI::ViewManagement::{UIColorType, UISettings};
@@ -93,13 +93,29 @@ pub fn abrir_ligacao(url: &str) -> Result<(), String> {
     abrir(w!("open"), url, None).map_err(|c| format!("o Windows não abriu o browser (código {c})"))
 }
 
-/// Só para tipos de ficheiro que não se correm: quem chama já o confirmou.
-pub fn abrir_ficheiro(ficheiro: &Path, como_texto: bool) -> Result<(), String> {
+/// O código do ShellExecute quando nenhuma app abre aquele tipo (SE_ERR_NOASSOC).
+const SEM_APP: isize = 31;
+
+pub fn abrir_ficheiro(ficheiro: &Path, como: Abrir) -> Result<(), String> {
     let caminho = sem_prefixo_longo(&ficheiro.to_string_lossy());
-    // Um caminho do Windows nunca tem aspas.
-    let r = if como_texto { abrir(w!("open"), "notepad.exe", Some(&format!("\"{caminho}\""))) } else { abrir(w!("open"), &caminho, None) };
-    const SEM_PROGRAMA: isize = 31;
-    r.map_err(|c| if c == SEM_PROGRAMA { "não há nenhum programa para este tipo de ficheiro".to_string() } else { format!("o Windows não o abriu (código {c})") })
+    let aberto = match como {
+        Abrir::NaApp => abrir(w!("open"), &caminho, None),
+        // Um caminho do Windows nunca tem aspas.
+        Abrir::ComoTexto => abrir(w!("open"), "notepad.exe", Some(&format!("\"{caminho}\""))),
+        Abrir::NaPasta => return mostrar_ficheiro(&caminho),
+    };
+    aberto.map_err(|c| if c == SEM_APP { "não há nenhuma app para este tipo de ficheiro".into() } else { format!("o Windows não o abriu (código {c})") })
+}
+
+fn mostrar_ficheiro(caminho: &str) -> Result<(), String> {
+    let caminho = HSTRING::from(caminho);
+    // SAFETY: a lista liberta-se aqui, na thread com o COM iniciado.
+    com_com(|| unsafe {
+        let lista = ILCreateFromPathW(&caminho);
+        let r = if lista.is_null() { Err("o ficheiro já não está lá".to_string()) } else { SHOpenFolderAndSelectItems(lista, None, 0).map_err(|e| e.message()) };
+        ILFree(Some(lista));
+        r
+    })
 }
 
 /// Pelo `IFileOperation`. Num disco sem Reciclagem (uma pasta de rede), ou com um ficheiro que lá não cabe, é o próprio Windows

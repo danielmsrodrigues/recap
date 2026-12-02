@@ -119,14 +119,14 @@ pub fn imagem(pedido: &Request<Vec<u8>>, pasta_de: impl Fn(&str) -> Option<PathB
     servir().unwrap_or_else(nada)
 }
 
-fn tipo_da_imagem(caminho: &str) -> Option<&'static str> {
+pub(crate) fn tipo_da_imagem(caminho: &str) -> Option<&'static str> {
     let extensao = caminho.rsplit_once('.')?.1.to_ascii_lowercase();
     IMAGENS.iter().find(|(e, _)| *e == extensao).map(|(_, tipo)| *tipo)
 }
 
 /// O ficheiro que o caminho do endereço nomeia, nome a nome a partir da pasta da aula: assim não há `..` a desfazer, e os
 /// acentos tanto podem vir compostos como decompostos. Uma ligação (ou uma junção) pelo caminho não se segue.
-fn procurar(pasta: &Path, caminho: &str) -> Option<PathBuf> {
+pub(crate) fn procurar(pasta: &Path, caminho: &str) -> Option<PathBuf> {
     caminho.split('/').try_fold(pasta.to_path_buf(), |pai, parte| {
         let nome = descodificar(parte)?;
         if !nome_simples(&nome) {

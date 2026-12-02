@@ -108,6 +108,7 @@ function problema(loja: Loja, tipo: TipoDePedido): Filho {
     );
   }
   const impedimento = estudo.impedimento();
+  const duvida = estudo.duvida();
   const recusado = recusa && recusa.chave === loja.e.selecao && recusa.tipo === tipo ? recusa.erro.mensagem : null;
   const porLer = tipo === "pergunta" ? dados?.perguntasPorLer : dados?.exerciciosPorLer;
   return [
@@ -116,6 +117,7 @@ function problema(loja: Loja, tipo: TipoDePedido): Filho {
         "falhou", "mal", p.erro ?? "", tipo === "pergunta" && botao("Voltar a escrever", { inativo: parado, ao: () => void estudo.largar(tipo) }),
         botao("Tentar de novo", { tipo: "principal", inativo: parado || !!impedimento, ao: () => void estudo.repetir(tipo) }),
       ),
+    duvida && caixa("duvida", "atencao", duvida, botao("Preparar o Recap", { ao: () => loja.abrirPreparar() })),
     impedimento && caixa("impedimento", "atencao", impedimento.texto, impedimento.acao && botao(impedimento.acao, { ao: impedimento.ao })),
     // O que impede já o diz.
     recusado && !impedimento && caixa("recusa", "mal", recusado),

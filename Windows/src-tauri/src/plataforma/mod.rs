@@ -3,6 +3,10 @@
 #[cfg(windows)]
 pub mod audio;
 #[cfg(windows)]
+pub mod credenciais;
+#[cfg(windows)]
+pub mod imprimir;
+#[cfg(windows)]
 pub mod pdf;
 #[cfg(windows)]
 mod sistema;
@@ -15,7 +19,7 @@ pub use outros::*;
 
 #[cfg(not(windows))]
 mod outros {
-    use crate::sistema::Cores;
+    use crate::sistema::{Abrir, Cores};
     use nucleo::slides::PaginasPdf;
     use nucleo::transcricao::{ErroAudio, FonteAudio};
     use std::any::Any;
@@ -57,7 +61,7 @@ mod outros {
     pub fn abrir_ligacao(_: &str) -> Result<(), String> {
         Err(SO_NO_WINDOWS.into())
     }
-    pub fn abrir_ficheiro(_: &Path, _: bool) -> Result<(), String> {
+    pub fn abrir_ficheiro(_: &Path, _: Abrir) -> Result<(), String> {
         Err(SO_NO_WINDOWS.into())
     }
     pub fn para_o_lixo(_: &Path) -> Result<(), String> {

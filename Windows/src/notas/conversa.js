@@ -30,6 +30,7 @@
         // `false`: o código normal desenha-se como sempre.
         code(t) {
           if (t.lang === "recap-a-pensar") return '<div class="a-pensar"><span></span><span></span><span></span></div>\n';
+          if (t.lang === "recap-guardar-pdf") return `<div class="guardar-pdf"><button type="button" data-resposta="${Number(t.text) || 0}">Guardar PDF…</button></div>\n`;
           if (t.lang !== "recap-pergunta") return false;
           try {
             return balao(JSON.parse(t.text));

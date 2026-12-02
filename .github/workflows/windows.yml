@@ -216,6 +216,18 @@ jobs:
         if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
         run: cargo test -p recap --no-fail-fast --test comandos --test vigia --test ipc -- --nocapture
 
+      # O PDF dos apontamentos, com o WebView2 a sério: a página é a que o "npm test" lá em cima gerou.
+      - name: Teste do PDF dos apontamentos (WebView2)
+        if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
+        timeout-minutes: 20
+        run: cargo test -p recap --test exportar_windows
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
+        with:
+          name: pdf-de-teste
+          path: Windows/target/tmp/apontamentos-de-teste.pdf
+          if-no-files-found: warn
+
       # Mesmo com os testes do áudio, dos PDFs ou da janela a falhar, o instalador compila-se: assim uma só corrida mostra tudo.
       - name: Compilar o instalador
         id: instalador

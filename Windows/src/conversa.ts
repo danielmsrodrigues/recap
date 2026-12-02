@@ -41,13 +41,16 @@ function resposta(texto: string): string {
     else if (m[1][0] === cerca[0] && m[1].length >= cerca.length && !m[2].trim()) cerca = null;
   }
   // Os nomes dos blocos daqui não se fazem passar por perguntas.
-  const t = texto.replace(/recap-(?=pergunta|a-pensar)/g, "recap_");
+  const t = texto.replace(/recap-(?=pergunta|a-pensar|guardar-pdf)/g, "recap_");
   return cerca === null ? t : `${t}\n${cerca}`;
 }
 
+/** Com isto o Claude começa uma resposta pedida em PDF. */
+const eEmPdf = (r: string) => r.trimStart().startsWith("<!-- pdf -->");
+
 /** A conversa toda num só documento, com a pergunta que está a ser respondida no fim. */
 export function markdownDaConversa(perguntas: Pergunta[], pedido: PedidoEstudo | undefined): string {
-  const partes = perguntas.flatMap((p) => [balao(p), resposta(p.resposta)]);
+  const partes = perguntas.flatMap((p, i) => [balao(p), resposta(p.resposta), ...(eEmPdf(p.resposta) ? [bloco("guardar-pdf", String(i))] : [])]);
   if (pedido) {
     partes.push(balao({ pergunta: pedido.pergunta ?? "", citacao: pedido.citacao, anexos: [] }));
     if (pedido.texto) partes.push(pedido.estado === "aCorrer" ? pedido.texto : resposta(pedido.texto));

@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 pub use crate::modelos::CitacaoPergunta as Citacao;
 
+pub const MARCA_PDF: &str = "<!-- pdf -->";
 pub const EXERCICIOS_MD: &str = "exercicios.md";
 /// Os exercícios que havia antes de se gerarem outros.
 pub const EXERCICIOS_ANTERIOR_MD: &str = "exercicios.anterior.md";
@@ -273,6 +274,12 @@ pub fn apagar_pergunta(aula: &Path, id: Uuid) -> Result<(), ErroDisco> {
         0 => remover_ficheiro(&ficheiro),
         _ => gravar(&ficheiro, &Documento::novo(perguntas)),
     }
+}
+
+/// O documento de uma resposta pedida em PDF, sem a marca com que o Claude a começa; `None` numa resposta normal
+/// (`PerguntaAula.documentoPDF`).
+pub fn documento_pdf(resposta: &str) -> Option<&str> {
+    resposta.trim().strip_prefix(MARCA_PDF).map(str::trim)
 }
 
 /// `None` sem ficheiro.

@@ -6,10 +6,10 @@ use crate::dto::*;
 use std::sync::Arc;
 use tauri::{async_runtime, AppHandle, Manager, State, WebviewWindow};
 
-type App<'a> = State<'a, Arc<Aplicacao>>;
-type R<T> = Result<T, ErroUi>;
+pub(crate) type App<'a> = State<'a, Arc<Aplicacao>>;
+pub(crate) type R<T> = Result<T, ErroUi>;
 
-async fn a_parte<T: Send + 'static>(app: App<'_>, f: impl FnOnce(&Arc<Aplicacao>) -> R<T> + Send + 'static) -> R<T> {
+pub(crate) async fn a_parte<T: Send + 'static>(app: App<'_>, f: impl FnOnce(&Arc<Aplicacao>) -> R<T> + Send + 'static) -> R<T> {
     let app = app.inner().clone();
     async_runtime::spawn_blocking(move || f(&app)).await.unwrap_or_else(|_| Err(ErroUi::novo("inesperado", "Erro inesperado no Recap. Tenta de novo.")))
 }

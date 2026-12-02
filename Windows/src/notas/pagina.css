@@ -77,6 +77,7 @@ html.conversa .pergunta { position: relative; padding: 8px 12px; background: var
 html.conversa .pergunta a.ts { color: var(--destaque); }
 html.conversa .pergunta .citacao { border-color: var(--destaque); color: var(--texto-suave); opacity: 1; }
 html.conversa .pergunta .origem { opacity: 1; }
+html.conversa .guardar-pdf button { border-color: color-mix(in srgb, var(--texto) 45%, transparent); border-radius: 4px; cursor: default; }
 /* Um respiro entre perguntas, e o botão de apagar só quando se anda por ali. */
 html.conversa .pergunta:not(:first-child) { margin-top: 32px; }
 .pergunta .apagar { position: absolute; top: 50%; right: 100%; width: 28px; height: 28px; margin-right: 4px; border: 0; border-radius: 4px; background: none; color: var(--texto-suave); font-size: 18px; line-height: 1; opacity: 0; translate: 0 -50%; }
@@ -91,4 +92,14 @@ html.conversa .pergunta:not(:first-child) { margin-top: 32px; }
 /* Alto contraste do Windows: os fundos das caixas desaparecem. */
 @media (forced-colors: active) {
   blockquote, pre, .esquema, #editor-formula { border: 1px solid CanvasText; }
+}
+
+/* O PDF. O `html.impressao` do `notes.css` já põe as cores claras por cima das daqui. O que desliza, ou está numa caixa fechada, não
+   se parte entre páginas: cortava-se. */
+html.impressao { scrollbar-gutter: auto; }
+
+@media print {
+  main { contain: none; }
+  main > table { display: table; width: auto; max-width: 100%; overflow: visible; }
+  pre { overflow: visible; white-space: pre-wrap; }
 }

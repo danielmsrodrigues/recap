@@ -305,7 +305,7 @@ describe("perguntas", () => {
     expect(texto(q("#titulo-da-aula"))).toContain("Limites");
   });
 
-  it("sem_sessao_ou_em_pausa_diz_se_antes_de_enviar", async () => {
+  it("sem_se_ver_a_sessao_avisa_se_mas_a_pergunta_segue", async () => {
     await abrir("estudo-sem-sessao", null);
     await carregar(/Fechar|Agora não|Mais tarde/, folha()!).catch(() => undefined);
     app.loja.fecharFolha();
@@ -315,12 +315,37 @@ describe("perguntas", () => {
     await ligarConversa();
     if (!q(".estudo")) await abrirPainel();
     expect(texto(painel())).toContain("sessão");
+    await carregar("Preparar o Recap", painel());
+    expect(texto(folha())).toContain("Preparar o Recap");
+    app.loja.fecharFolha();
+    await calma();
+    await escrever("Porquê?");
+    await enter();
+    expect(pedidos("perguntar").length).toBe(1);
+  });
+
+  it("sem_claude_code_diz_se_antes_de_enviar_e_nao_se_envia", async () => {
+    await abrir();
+    const { preparacao } = app.loja.e;
+    app.loja.mudar({ preparacao: { ...preparacao!, claude: { ...preparacao!.claude, instalado: false, sessao: false, pronto: false } } });
+    await abrirPainel();
+    expect(texto(painel())).toContain("Falta instalar o Claude Code");
     await escrever("Porquê?");
     await enter();
     expect(pedidos("perguntar")).toEqual([]);
     expect(campo().value).toBe("Porquê?");
-    await carregar("Preparar o Recap", painel());
-    expect(texto(folha())).toContain("Preparar o Recap");
+  });
+
+  it("uma_resposta_pedida_em_pdf_tem_um_botao_para_a_guardar", async () => {
+    await abrir("conversa");
+    await abrirPainel();
+    const botoes = conversa().querySelectorAll<HTMLElement>(".guardar-pdf button");
+    expect(botoes.length).toBe(1);
+    botoes[0].click();
+    await calma();
+    expect(pedidos("escolherDestinoDaResposta")[0].pergunta).toBe(api.perguntasDe("Derivadas")[3].id);
+    expect(pedidos("exportarPdf").length).toBe(1);
+    expect(texto(q(".aviso-exportar"))).toContain("PDF guardado");
   });
 
   it("uma_recusa_do_recap_nao_perde_o_que_se_escreveu", async () => {

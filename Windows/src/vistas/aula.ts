@@ -11,6 +11,7 @@ import { ativo, type Loja, type Separador } from "../estado";
 import type { Aula, AulaAberta, Job } from "../tipos";
 import { barrasDasNotas, semNotas } from "./apontamentos";
 import { botaoDoEstudo } from "./estudo";
+import { menuExportar } from "./exportar";
 import { cartaoDoTrabalho } from "./fila";
 import { materiais } from "./materiais";
 import { transcricao } from "./transcricao";
@@ -90,6 +91,7 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
           props: { "aria-pressed": String(aula.revista), title: aula.revista ? "Revista: carregar volta a pô-la por rever" : undefined },
         }),
       botaoDoEstudo(loja),
+      menuExportar(loja, aula),
       botaoIcone("pasta", "Abrir pasta", () => void loja.tentar(() => loja.api.mostrarPasta(aula.pasta))),
     ),
     naoEdita && aberta?.apontamentos && h("p", { classe: "nota", id: "porque-nao-edita" }, naoEdita),

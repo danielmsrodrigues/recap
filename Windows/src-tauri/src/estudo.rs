@@ -191,6 +191,12 @@ impl Estudo {
         (self.0.avisar)();
     }
 
+    /// A pasta das aulas mudou: os falhados eram das da outra.
+    pub fn esquecer_todos(&self) {
+        self.0.estado().pedidos.retain(|p| p.fase == Fase::ACorrer);
+        (self.0.avisar)();
+    }
+
     /// Ao sair: manda parar tudo. Não espera.
     pub fn parar(&self) {
         let mut e = self.0.estado();

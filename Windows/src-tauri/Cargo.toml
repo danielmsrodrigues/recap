@@ -40,17 +40,28 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
+    "Win32_Security_Credentials",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Power",
     "Win32_System_SystemInformation",
     "Win32_System_Variant",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# O WebView2 do Tauri, para o PDF: a versão tem de ser a que ele usa.
+[target.'cfg(windows)'.dependencies.webview2-com]
+version = "0.39"
 
 [dev-dependencies]
 # Só para os testes das páginas dos PDFs lerem o JPEG que sai (a mesma versão do núcleo).
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # `test`: a ponte do Tauri com uma janela fingida, para ver os números a passar por ela a sério.
 tauri = { version = "~2.13", features = ["test"] }
+
+# O PDF a sério pede a thread principal, que o arnês de testes não dá.
+[[test]]
+name = "exportar_windows"
+harness = false

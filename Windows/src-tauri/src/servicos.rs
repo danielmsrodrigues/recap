@@ -20,9 +20,22 @@ use std::sync::{Arc, OnceLock};
 /// Onde está guardada a chave da API.
 pub trait Credenciais: Send + Sync {
     fn chave_api(&self) -> Option<String>;
+    /// Se há uma chave; um erro não é o mesmo que não haver.
+    fn tem_chave(&self) -> Result<bool, String> {
+        Ok(self.chave_api().is_some())
+    }
+    /// Os erros daqui nunca levam a chave.
+    fn guardar(&self, _chave: &str) -> Result<(), String> {
+        Err(SEM_COFRE.into())
+    }
+    fn apagar(&self) -> Result<(), String> {
+        Err(SEM_COFRE.into())
+    }
 }
 
-/// Enquanto não houver onde a guardar (as Definições ligam isto ao Gestor de Credenciais do Windows).
+const SEM_COFRE: &str = "só funciona no Windows";
+
+/// Fora do Windows (a desenvolver) não há onde a guardar: o Gestor de Credenciais está em `plataforma::credenciais`.
 pub struct SemCredenciais;
 
 impl Credenciais for SemCredenciais {
@@ -48,7 +61,7 @@ impl EscolhaDeModelo {
         self.definicoes.atuais().modelo_escolhido().unwrap_or_else(|| self.sugerido())
     }
 
-    fn sugerido(&self) -> ModeloWhisper {
+    pub fn sugerido(&self) -> ModeloWhisper {
         *self.sugerido.get_or_init(|| sugerido(self.sistema.memoria_gb(), self.sistema.tem_gpu()))
     }
 

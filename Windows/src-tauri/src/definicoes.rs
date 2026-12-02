@@ -26,8 +26,8 @@ pub struct Definicoes {
     pub modelo_whisper: String,
     /// A pasta das aulas, com todos os cursos. Vazio = `%USERPROFILE%\Aulas`.
     pub pasta_aulas: String,
-    /// A última pasta das aulas em que se viram cadeiras. Se ela faltar, não é uma primeira vez: é um disco que saiu.
-    pub pasta_com_aulas: String,
+    /// As pastas das aulas em que já se viram cadeiras. Se uma delas faltar, não é uma primeira vez: é um disco que saiu.
+    pub pastas_com_aulas: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -41,7 +41,7 @@ impl Default for Definicoes {
             esforco: Esforco::default().como_texto().into(),
             modelo_whisper: String::new(),
             pasta_aulas: String::new(),
-            pasta_com_aulas: String::new(),
+            pastas_com_aulas: Vec::new(),
             extra: Map::new(),
         }
     }
@@ -150,20 +150,26 @@ impl DefinicoesGuardadas {
         }
     }
 
+    pub fn raiz_por_defeito(&self) -> &Path {
+        &self.raiz_por_defeito
+    }
+
     /// Ninguém escolheu outra pasta das aulas.
     pub fn usa_a_por_defeito(&self) -> bool {
         mesmo_caminho(&self.raiz(), &self.raiz_por_defeito)
     }
 
     pub fn ja_teve_aulas(&self, raiz: &Path) -> bool {
-        let vista = self.atuais().pasta_com_aulas;
-        !vista.is_empty() && mesmo_caminho(Path::new(&vista), raiz)
+        let d = self.atuais();
+        // As primeiras versões só lembravam uma, neste campo.
+        let antiga = d.extra.get("pastaComAulas").and_then(Value::as_str);
+        d.pastas_com_aulas.iter().map(String::as_str).chain(antiga).any(|p| !p.is_empty() && mesmo_caminho(Path::new(p), raiz))
     }
 
     /// Viram-se cadeiras nesta pasta. Não se conseguir gravar isto não estraga nada: fica para a próxima leitura.
     pub fn lembrar_que_tem_aulas(&self, raiz: &Path) {
         if !self.ja_teve_aulas(raiz) {
-            let _ = self.alterar(|d| d.pasta_com_aulas = raiz.to_string_lossy().into_owned());
+            let _ = self.alterar(|d| d.pastas_com_aulas.push(raiz.to_string_lossy().into_owned()));
         }
     }
 

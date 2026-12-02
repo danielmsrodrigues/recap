@@ -145,6 +145,38 @@
     raiz().replaceChildren();
   }
 
+  // MARK: O PDF
+
+  // Só na janela escondida em que o Recap faz o PDF (`src-tauri/src/exportar.rs`): chama isto e vai perguntando pelo estado.
+  let estadoDoPDF = "";
+  Object.defineProperty(window, "estadoDoPDF", { get: () => estadoDoPDF, configurable: false });
+  fixa("prepararPDF", (md, base) => {
+    estadoDoPDF = "a preparar";
+    preparar(md, base).then(
+      () => (estadoDoPDF = "pronto"),
+      (e) => (estadoDoPDF = "erro: " + String((e && e.message) || e)),
+    );
+  });
+
+  async function preparar(md, base) {
+    // Tema claro, letra e medidas de folha (`notes.css`), antes de se desenhar: os esquemas escolhem as cores por aqui.
+    document.documentElement.classList.add("impressao");
+    blocosDasNotas.mostrar(md, false, endereco(base));
+    // Num papel não se abre nada. As resoluções dos exercícios ficam escondidas, como no Mac.
+    for (const d of raiz().querySelectorAll("details:not(.resolucao)")) d.open = true;
+    // Uma janela escondida não desenha: nada daqui pode esperar por um desenho (`decode`, `requestAnimationFrame`).
+    const chegou = (img) => img.complete || new Promise((r) => ["load", "error"].forEach((ev) => img.addEventListener(ev, r, { once: true })));
+    await Promise.all([...document.images].map(chegou));
+    await window.esquemasProntos();
+    // Medir a página faz pedir as letras que faltam; com elas pode mudar e pedir outras.
+    for (let voltas = 0; voltas < 5; voltas++) {
+      void document.body.offsetHeight;
+      const faltam = [...(document.fonts || [])].filter((f) => f.status === "loading");
+      if (!faltam.length) return;
+      await Promise.all(faltam.map((f) => f.loaded.catch(() => undefined)));
+    }
+  }
+
   // MARK: Ficar no mesmo sítio quando o texto muda por fora
 
   function guardarLugar() {
