@@ -630,3 +630,19 @@ fn mp4_sem_faixa_de_audio_da_sem_som() {
         Ok(_) => panic!("um vídeo sem áudio não devia abrir como fonte de áudio"),
     }
 }
+
+#[test]
+fn mp4_sem_faixa_de_audio_em_uso_por_outra_aplicacao_continua_a_dar_sem_som() {
+    let pasta = Pasta::nova();
+    let mp4 = pasta.ficheiro("só imagem em uso.mp4");
+    if let Err(e) = gerar_mp4(&mp4, 3, None, true) {
+        eprintln!("SALTADO: não foi possível gerar o MP4 sem som ({e})");
+        return;
+    }
+    let _escritor = OpenOptions::new().write(true).share_mode(1).open(&mp4).unwrap();
+    match FonteMediaFoundation::abrir(&mp4) {
+        Err(ErroAudio::SemSom) => {}
+        Err(outro) => panic!("esperava SemSom, veio {outro:?}; {}", diagnostico_da_abertura(&mp4)),
+        Ok(_) => panic!("um vídeo sem áudio não devia abrir como fonte de áudio"),
+    }
+}

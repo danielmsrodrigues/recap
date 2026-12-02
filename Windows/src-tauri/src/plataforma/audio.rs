@@ -149,11 +149,15 @@ type LeitorAberto = (IMFSourceReader, Option<IMFByteStream>, u32, GUID);
 /// Abre o ficheiro com só a primeira faixa de áudio selecionada.
 ///
 /// Um vídeo ainda a ser gravado ou copiado pode estar incompleto, e o Media Foundation diz então que não conhece
-/// o formato, ou outra coisa qualquer. Se não abre e alguém o tem aberto para escrita, é isso que se diz.
+/// o formato, ou outra coisa qualquer. Se não abre e alguém o tem aberto para escrita, é isso que se diz. Um vídeo
+/// sem som é outra coisa: o ficheiro leu-se, e não é por fechar a outra aplicação que passa a ter áudio.
 fn abrir_leitor(caminho: &Path) -> Result<LeitorAberto, ErroAudio> {
-    tentar_abrir_leitor(caminho).map_err(|e| match aberto_para_escrita(caminho) {
-        Some(uso) => classificar(&uso, &nome_do_formato(caminho)),
-        None => e,
+    tentar_abrir_leitor(caminho).map_err(|e| match e {
+        ErroAudio::SemSom => e,
+        ErroAudio::CodecEmFalta(_) | ErroAudio::NaoLido(_) => match aberto_para_escrita(caminho) {
+            Some(uso) => classificar(&uso, &nome_do_formato(caminho)),
+            None => e,
+        },
     })
 }
 
@@ -533,25 +537,19 @@ fn juntar(saida: &mut Vec<f32>, cursor: &mut i64, primeira: i64, fim: i64, inici
     *cursor += dados.len() as i64;
 }
 
-/// Cria o leitor: por URL com um caminho normal; por um fluxo de ficheiro (que também abre ficheiros em uso
-/// e caminhos compridos) quando o caminho passa do MAX_PATH ou o ficheiro pode estar em uso.
+/// Cria o leitor: por URL com um caminho normal; por um fluxo de ficheiro (que também abre ficheiros em uso e
+/// caminhos compridos) quando o caminho passa do MAX_PATH ou o URL falha, seja qual for o código: com o ficheiro
+/// aberto por outra aplicação, o Media Foundation nem sempre diz "em uso" (pode dizer que não conhece o formato).
 ///
-/// Com o ficheiro aberto para escrita por outra aplicação, a abertura por URL nem sempre falha com "em uso":
-/// também pode dizer que o formato não é suportado. Por isso, nenhum "falta o codec" por URL é definitivo.
+/// Se o fluxo também falhar, vale o erro dele quando é "em uso"; senão, o do URL.
 fn criar_leitor(caminho: &Path) -> Result<(IMFSourceReader, Option<IMFByteStream>), Error> {
-    let mut sem_codec_por_url: Option<Error> = None;
-    match leitor_por_url(caminho) {
-        Some(Ok(l)) => return Ok((l, None)),
-        Some(Err(e)) if sem_codec(e.code()) => sem_codec_por_url = Some(e),
-        Some(Err(e)) if !em_uso(e.code()) => return Err(e),
-        Some(Err(_)) | None => {}
-    }
-    // Se nem o fluxo abre, é esse o erro que interessa (em uso, sem permissão…), não o do URL.
-    let fluxo = fluxo_de_ficheiro(&absoluto_longo(caminho))?;
-    match leitor_do_fluxo(&fluxo) {
-        Ok(leitor) => Ok((leitor, Some(fluxo))),
-        Err(e) => Err(sem_codec_por_url.unwrap_or(e)),
-    }
+    let erro_do_url = match leitor_por_url(caminho) {
+        Some(Ok(leitor)) => return Ok((leitor, None)),
+        Some(Err(e)) => Some(e),
+        None => None,
+    };
+    let por_fluxo = fluxo_de_ficheiro(&absoluto_longo(caminho)).and_then(|f| leitor_do_fluxo(&f).map(|l| (l, Some(f))));
+    por_fluxo.map_err(|e| if em_uso(e.code()) { e } else { erro_do_url.unwrap_or(e) })
 }
 
 /// `None` se o caminho for comprido demais para um URL do Media Foundation.

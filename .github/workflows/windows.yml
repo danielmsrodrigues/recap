@@ -206,7 +206,12 @@ jobs:
           # Já existem os motores em src-tauri/binaries (o tauri-build exige-os); o executável de testes não leva o Tauri.
           cargo test -p recap --test audio_windows -- --nocapture
 
-      # Mesmo com os testes do áudio a falhar, o instalador compila-se: assim uma só corrida mostra os dois resultados.
+      # Corre mesmo com os testes do áudio a falhar (o job acaba vermelho na mesma).
+      - name: Testes das páginas de PDF (Windows.Data.Pdf)
+        if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
+        run: cargo test -p recap --test pdf_windows -- --nocapture
+
+      # Mesmo com os testes do áudio ou dos PDFs a falhar, o instalador compila-se: assim uma só corrida mostra tudo.
       - name: Compilar o instalador
         id: instalador
         if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
