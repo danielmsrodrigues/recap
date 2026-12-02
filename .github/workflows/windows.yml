@@ -9,6 +9,14 @@ on:
         default: true
   push:
     tags: ["win-v*"]
+    # TEMPORÁRIO: só para correr o Actions a partir deste ramo; tirar antes de fundir no main
+    # (o workflow_dispatch só existe depois de o ficheiro estar no main).
+    branches: ["windows/fase-1"]
+
+# Um push novo ao mesmo ramo cancela a corrida anterior. Este workflow não publica nada em nenhum gatilho.
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -46,8 +54,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: Windows -> D:\t
-          key: motor-${{ matrix.variante }}
+          # O destino é relativo à pasta Windows (o rust-cache faz path.join): D:\a\<repo>\<repo>\Windows\..\..\..\..\t = D:\t.
+          workspaces: Windows -> ../../../../t
+          # Subir o número quando mudarem as flags do CMake abaixo (o whisper-rs-sys não vigia as CMAKE_*).
+          key: motor-${{ matrix.variante }}-flags1
 
       - name: Instalar o SDK do Vulkan (LunarG)
         if: matrix.variante == 'vulkan'
@@ -75,6 +85,7 @@ jobs:
           # passa ao cmake todas as variáveis CMAKE_*, e o cmake-rs não mexe no que já vem definido, definimo-las
           # nós, com /O2 e o CRT certo (-MT estático, -MD no plano B). O /arch:AVX2 vem do CMake do ggml
           # (target_compile_options) e não é afetado.
+          # Mudou alguma destas flags? Subir o número (-flagsN) na chave do rust-cache, senão usa-se o whisper.cpp antigo.
           function Compilar([string]$crt) {
             $env:CMAKE_C_FLAGS_RELEASE = "-nologo $crt -O2 -Ob2 -DNDEBUG"
             $env:CMAKE_CXX_FLAGS_RELEASE = "-nologo $crt -O2 -Ob2 -DNDEBUG -EHsc -utf-8"
