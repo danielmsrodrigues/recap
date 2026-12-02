@@ -1,6 +1,8 @@
 //! Apoio aos testes da biblioteca e da procura: pastas temporárias e aulas inventadas.
 #![allow(dead_code)]
 
+pub mod claude_fingido;
+pub mod servicos_fingidos;
 pub mod swift;
 
 use chrono::{DateTime, Local, TimeZone, Utc};

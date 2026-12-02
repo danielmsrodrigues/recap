@@ -1,7 +1,7 @@
 //! Funções puras da biblioteca, da procura e dos caminhos longos. Correm em qualquer sistema.
 
 use chrono::{Local, TimeZone};
-use nucleo::biblioteca::{numero_pdf_professor, periodos_validos, semestre_letivo};
+use nucleo::biblioteca::{mesmo_caminho, numero_pdf_professor, periodos_validos, semestre_letivo};
 use nucleo::disco::{caminho_fs, prefixar_longo};
 use nucleo::pesquisa::{limpar_markdown, trecho};
 use nucleo::texto::{comparar_natural, dobrar, nfc};
@@ -267,4 +267,31 @@ fn listar_uma_pasta_que_nao_existe_e_vazio_e_um_ficheiro_e_erro() {
     v.sort();
     assert_eq!(v, vec![("d".to_string(), true), ("f".to_string(), false), ("g".to_string(), false)]);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+// ---------------------------------------------------------------------------
+// Caminhos iguais
+// ---------------------------------------------------------------------------
+
+#[test]
+fn o_mesmo_caminho_escrito_de_outra_forma() {
+    assert!(mesmo_caminho(Path::new("/aulas/C\u{e1}lculo/"), Path::new("/aulas/./Ca\u{301}lculo")));
+    assert!(!mesmo_caminho(Path::new("/aulas/Cálculo"), Path::new("/aulas/Cálculo 2")));
+    #[cfg(windows)]
+    {
+        assert!(mesmo_caminho(Path::new(r"C:\Aulas\Cálculo"), Path::new(r"\\?\c:\aulas\CÁLCULO")));
+        assert!(mesmo_caminho(Path::new(r"\\srv\p\x"), Path::new(r"\\?\UNC\srv\p\x")));
+        assert!(mesmo_caminho(Path::new("C:/Aulas/X"), Path::new(r"C:\Aulas\X")));
+    }
+}
+
+#[test]
+fn o_curso_de_uma_aula_pelo_caminho() {
+    let b = nucleo::Biblioteca::abrir("/aulas".into());
+    let curso = |p: &str| b.curso_da_aula(Path::new(p));
+    assert_eq!(curso("/aulas/Cálculo/2026-10-01_A").as_deref(), Some(""));
+    assert_eq!(curso("/aulas/_recap/cursos/Engenharia/Física/A").as_deref(), Some("Engenharia"));
+    for fora in ["/aulas/A", "/aulas", "/outras/Cálculo/A", "/aulas/a/b/c/d", "/", "A"] {
+        assert_eq!(curso(fora), None, "{fora}");
+    }
 }

@@ -12,7 +12,8 @@ use crate::disco::{
 use crate::modelos::{AulaMeta, CadeiraMeta, CursoMeta, DefinicoesPartilhadas, Extra, Semestre, VideoRef};
 use crate::texto::{comparar_natural, nfc};
 use chrono::{DateTime, Datelike, Local, Utc};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const PASTA_SISTEMA: &str = "_recap";
 const PASTA_CURSOS: &str = "cursos";
@@ -263,6 +264,21 @@ impl Biblioteca {
         Biblioteca { raiz }
     }
 
+    /// A pasta das aulas.
+    pub fn raiz(&self) -> &Path {
+        &self.raiz
+    }
+
+    /// O curso (o `id` dele) da aula que está nesta pasta, pelo caminho: `<curso>/<cadeira>/<aula>`. `None` se a pasta
+    /// não está onde uma aula desta biblioteca pode estar.
+    pub fn curso_da_aula(&self, aula: &Path) -> Option<String> {
+        let curso = aula.parent()?.parent()?;
+        if mesmo_caminho(curso, &self.raiz) {
+            return Some(String::new());
+        }
+        mesmo_caminho(curso.parent()?, &self.pasta_dos_cursos()).then(|| nfc(&curso.file_name().unwrap_or_default().to_string_lossy()))
+    }
+
     fn pasta_dos_cursos(&self) -> PathBuf {
         self.raiz.join(PASTA_SISTEMA).join(PASTA_CURSOS)
     }
@@ -417,14 +433,43 @@ impl Biblioteca {
 
     /// Marca (ou desmarca) a aula como revista. Só muda esse campo; se o `aula.json` não se lê, falha sem lhe tocar.
     pub fn marcar_revista(&self, aula: &Path, revista: bool) -> Result<(), ErroDisco> {
-        let ficheiro = aula.join(AULA_JSON);
-        let mut documento = ler::<AulaMeta>(&ficheiro)?;
-        if documento.valor.revista == revista {
-            return Ok(());
-        }
-        documento.valor.revista = revista;
-        gravar(&ficheiro, &documento)
+        alterar_aula(aula, |m| m.revista = revista)
     }
+}
+
+/// Um caminho escrito de outra forma (acentos em NFC ou NFD e, no Windows, maiúsculas, `/` e o prefixo dos caminhos longos) é o mesmo.
+pub fn mesmo_caminho(a: &Path, b: &Path) -> bool {
+    fn partes(p: &Path) -> Vec<String> {
+        let texto = p.to_string_lossy();
+        let sem_prefixo = match texto.strip_prefix(r"\\?\UNC\") {
+            Some(resto) => format!(r"\\{resto}"),
+            None => texto.strip_prefix(r"\\?\").unwrap_or(&texto).to_string(),
+        };
+        let dobrar = |s: &str| if cfg!(windows) { nfc(s).to_lowercase() } else { nfc(s) };
+        Path::new(&sem_prefixo).components().filter(|c| *c != Component::CurDir).map(|c| dobrar(&c.as_os_str().to_string_lossy())).collect()
+    }
+    partes(a) == partes(b)
+}
+
+/// Quem lê o `aula.json` para o voltar a gravar tem de ter isto na mão: a fila e a interface mexem nele em threads
+/// diferentes, e a segunda a gravar apagava o que a primeira pôs.
+pub(crate) fn trinco_das_aulas() -> MutexGuard<'static, ()> {
+    static TRINCO: Mutex<()> = Mutex::new(());
+    TRINCO.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Lê o `aula.json`, muda-o e grava-o (se mudou), sem perder o que outros lá puseram nem os campos que não conhecemos.
+/// Se não se lê, falha sem lhe tocar.
+pub fn alterar_aula(aula: &Path, alterar: impl FnOnce(&mut AulaMeta)) -> Result<(), ErroDisco> {
+    let _trinco = trinco_das_aulas();
+    let ficheiro = aula.join(AULA_JSON);
+    let antes = ler::<AulaMeta>(&ficheiro)?;
+    let mut depois = antes.clone();
+    alterar(&mut depois.valor);
+    if depois == antes {
+        return Ok(());
+    }
+    gravar(&ficheiro, &depois)
 }
 
 fn curso_de(id: String, pasta: PathBuf, na_raiz: bool) -> Curso {

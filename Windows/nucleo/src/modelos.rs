@@ -193,6 +193,38 @@ pub struct Geracao {
     pub extra: Extra,
 }
 
+impl Geracao {
+    pub fn via_claude_code(&self) -> bool {
+        self.motor.as_deref() == Some("claude-code")
+    }
+
+    /// Junta a esta geração um pedido feito a seguir sobre os mesmos apontamentos (as explicações 💡).
+    pub fn somar(&mut self, outra: &Geracao) {
+        self.input_tokens += outra.input_tokens;
+        self.output_tokens += outra.output_tokens;
+        self.cache_read_tokens += outra.cache_read_tokens;
+        self.cache_write_tokens += outra.cache_write_tokens;
+        self.custo_usd += outra.custo_usd;
+        if let Some(c) = outra.custo_equivalente_api {
+            self.custo_equivalente_api = Some(self.custo_equivalente_api.unwrap_or(0.0) + c);
+        }
+        self.uso_subscricao_5h = outra.uso_subscricao_5h.or(self.uso_subscricao_5h);
+        self.data = outra.data;
+    }
+
+    /// "subscrição · 12 400 + 6100 tokens · 5 h: 23%" ou "0,31 US$ (12 400 + 6100 tokens)".
+    pub fn resumo(&self) -> String {
+        let tokens = format!("{} + {} tokens", formatar_inteiro(self.input_tokens), formatar_inteiro(self.output_tokens));
+        if !self.via_claude_code() {
+            return format!("{} ({tokens})", crate::precos::TabelaPrecos::formatar(self.custo_usd));
+        }
+        match self.uso_subscricao_5h {
+            Some(u) if u > 0.0 => format!("subscrição · {tokens} · 5 h: {:.0}%", u * 100.0),
+            _ => format!("subscrição · {tokens}"),
+        }
+    }
+}
+
 /// Um bocado da aula marcado com "Não estou a perceber".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntervaloNaoPercebi {
@@ -560,6 +592,22 @@ pub struct PerguntaAula {
 pub fn formatar_timestamp(segundos: f64) -> String {
     let total = (segundos.floor() as i64).max(0);
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// "64 000", "6100": como o Swift em português, com espaços (que não partem a linha) só a partir dos cinco algarismos.
+pub fn formatar_inteiro(n: i64) -> String {
+    let algarismos = n.unsigned_abs().to_string();
+    if algarismos.len() < 5 {
+        return n.to_string();
+    }
+    let mut texto = if n < 0 { "-".to_string() } else { String::new() };
+    for (i, c) in algarismos.chars().enumerate() {
+        if i > 0 && (algarismos.len() - i) % 3 == 0 {
+            texto.push('\u{a0}');
+        }
+        texto.push(c);
+    }
+    texto
 }
 
 /// "1 h 32 min", "45 min", "40 s".

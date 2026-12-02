@@ -4,6 +4,7 @@
 //! não aparecem como slides. `Materiais.swift` e a parte de `Disco.swift` que junta PDFs.
 
 use crate::anexos::{self, ErroAnexo, Tipo};
+use crate::biblioteca::trinco_das_aulas;
 use crate::claude::Bloco;
 use crate::disco::{caminho_fs, gravar, gravar_bytes, ler, listar, Documento, ErroDisco};
 use crate::modelos::AulaMeta;
@@ -178,6 +179,7 @@ pub fn juntar_pdf_com(origem: &Path, aula: &Path, gravar_meta: &dyn Fn(&Path, &A
 
     // O `aula.json` lê-se antes de copiar: se não se lê (a chegar da nuvem, estragado), não se copia nada. Sem ele
     // (uma pasta que não é uma aula) junta-se na mesma, só não há onde guardar o nome.
+    let _trinco = trinco_das_aulas();
     let ficheiro_meta = aula.join(AULA_JSON);
     let meta: Option<AulaMeta> = match ler::<AulaMeta>(&ficheiro_meta) {
         Ok(d) => Some(d.valor),

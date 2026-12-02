@@ -79,6 +79,11 @@ pub fn ler_texto(caminho: &Path) -> Result<String, ErroDisco> {
     Ok(String::from_utf8_lossy(&dados).into_owned())
 }
 
+/// Os bytes de um ficheiro, tal como estão.
+pub fn ler_bytes(caminho: &Path) -> Result<Vec<u8>, ErroDisco> {
+    fs::read(caminho_fs(caminho)).map_err(erro_de_leitura)
+}
+
 /// Lê um ficheiro JSON do Recap.
 pub fn ler<T: DeserializeOwned>(caminho: &Path) -> Result<Documento<T>, ErroDisco> {
     let dados = fs::read(caminho_fs(caminho)).map_err(erro_de_leitura)?;
@@ -336,6 +341,20 @@ pub fn criar_pastas(caminho: &Path) -> Result<(), ErroDisco> {
 /// Apaga uma pasta, só se estiver vazia (para desfazer o que acabámos de criar).
 pub fn remover_pasta_vazia(caminho: &Path) {
     let _ = fs::remove_dir(caminho_fs(caminho));
+}
+
+/// Apaga um ficheiro. Não existir não é um erro.
+pub fn remover_ficheiro(caminho: &Path) -> Result<(), ErroDisco> {
+    match fs::remove_file(caminho_fs(caminho)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ErroDisco::Escrita(e.to_string())),
+    }
+}
+
+/// O ficheiro ou a pasta não existe, com certeza: não se conseguir ver (sem permissão, a nuvem parada) não conta.
+pub fn falta(caminho: &Path) -> bool {
+    matches!(fs::metadata(caminho_fs(caminho)), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
 /// Hora de modificação e tamanho, para saber se um ficheiro mudou desde a última leitura.

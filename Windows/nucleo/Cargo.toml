@@ -9,8 +9,8 @@ serde = { version = "1", features = ["derive"] }
 # arbitrary_precision: números grandes ou desconhecidos de versões novas passam sem perder dígitos.
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "now", "clock"] }
-# v4: o identificador de cada geração.
-uuid = { version = "1", default-features = false, features = ["v4"] }
+# v4: o identificador de cada geração e de cada trabalho da fila (que se guarda e vai para a interface).
+uuid = { version = "1", default-features = false, features = ["v4", "serde"] }
 unicode-normalization = "0.1"
 # Cliente HTTP pequeno, bloqueante e com TLS próprio (sem OpenSSL, sem runtime assíncrono), para os modelos.
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }

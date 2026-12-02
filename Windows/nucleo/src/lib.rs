@@ -1,10 +1,15 @@
 //! Núcleo do Recap para Windows: lógica pura, testável em qualquer sistema.
 
 pub mod anexos;
+pub mod aula;
 pub mod base64;
 pub mod biblioteca;
 pub mod claude;
 pub mod disco;
+pub mod explicacoes;
+pub mod ficha;
+pub mod fila;
+pub mod geracao;
 pub mod lingua;
 pub mod materiais;
 pub mod modelos;
@@ -17,12 +22,16 @@ pub mod pedido_textos;
 pub mod pesquisa;
 pub mod precos;
 pub mod prompts;
+pub mod servicos;
 pub mod slides;
 pub mod texto;
 pub mod titulo;
 pub mod transcricao;
 
+pub use fila::{EstadoJob, Etapa, Fase, Fila, Job, JobVista};
+pub use geracao::{gerar_apontamentos, pode_gerar, OpcoesGeracao, PodeGerar};
 pub use lingua::LinguaApontamentos;
+pub use servicos::{Motor, Servicos};
 pub use pedido::ContextoAula;
 pub use slides::PaginasPdf;
 pub use claude::{Bloco, Claude, ClaudeApi, ClaudeCode, ErroClaude, Esforco, Evento};
