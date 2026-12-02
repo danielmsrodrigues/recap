@@ -6,6 +6,8 @@
 //! - `saida_grande`: enche o stdout e o stderr ANTES de ler a entrada e responde com o tamanho do primeiro bloco
 //! - `erro_429`, `erro_login`, `erro_modelo`: terminam com um `result` de erro
 //! - `sem_result` (stderr e código 1), `sem_result_calado` (código 0), `morre_a_meio`, `arranque_falha`
+//! - `nao_le_entrada` (nunca lê o stdin), `neto` (lança um processo que herda os pipes e sai logo, sem resultado),
+//!   `fecha_stdout` (responde, fecha o stdout e fica vivo; só em Unix)
 //! - `lento` (fica à espera 60 s a meio da resposta), `batimento=<ficheiro>` (escreve um contador de 20 em 20 ms)
 
 use serde_json::{json, Value};
@@ -34,6 +36,11 @@ fn inicio_de_mensagem(modelo: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--neto") {
+        // O neto: herda os pipes do pai e fica por aí a segurá-los.
+        thread::sleep(Duration::from_secs(10));
+        return;
+    }
     if args.iter().any(|a| a == "--version") {
         println!("9.9.9 (Claude Code falso)");
         return;
@@ -57,6 +64,15 @@ fn main() {
             "Claude Code on Windows requires git-bash (https://git-scm.com/downloads/win). If installed but not in PATH, \
              set environment variable pointing to your bash.exe, similar to: CLAUDE_CODE_GIT_BASH_PATH=C:\\Program Files\\Git\\bin\\bash.exe"
         );
+        std::process::exit(1);
+    }
+    if tem("nao_le_entrada") {
+        thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    if tem("neto") {
+        let _ = std::process::Command::new(std::env::current_exe().unwrap()).arg("--neto").spawn();
+        eprintln!("o pai saiu");
         std::process::exit(1);
     }
     if tem("saida_grande") {
@@ -159,4 +175,13 @@ fn main() {
     let resultado = json!({"type": "result", "subtype": if e_erro { "error" } else { "success" }, "is_error": e_erro,
         "result": mensagem_de_erro, "total_cost_usd": 0.0421, "api_error_status": estado});
     linha(&resultado.to_string(), !tem("linhas_grandes"));
+    if tem("fecha_stdout") {
+        #[cfg(unix)]
+        {
+            use std::os::fd::{FromRawFd, OwnedFd};
+            // SAFETY: o descritor 1 é o stdout deste processo e não se usa mais.
+            drop(unsafe { OwnedFd::from_raw_fd(1) });
+        }
+        thread::sleep(Duration::from_secs(60));
+    }
 }

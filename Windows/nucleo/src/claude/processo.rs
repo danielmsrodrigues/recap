@@ -31,6 +31,8 @@ const LIMITE_LINHA: usize = 64 * 1024 * 1024;
 /// Do stderr guarda-se o fim: é onde está a razão.
 const CAUDA_STDERR: usize = 64 * 1024;
 /// Depois da linha `result` o Claude Code sai logo; se não sair (nem fechar o stdout) em tanto tempo, mata-se.
+/// Depois de o processo sair, quanto se espera pelo fecho do stdout (se um descendente o segurar).
+const GRACA_DEPOIS_DE_SAIR: Duration = Duration::from_secs(2);
 const GRACA_DEPOIS_DO_RESULTADO: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
@@ -90,6 +92,13 @@ fn expandir_til(caminho: &str, casa: Option<&Path>) -> PathBuf {
         _ if caminho == "~" => casa.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(caminho)),
         _ => PathBuf::from(caminho),
     }
+}
+
+/// `...\Microsoft\WindowsApps`: aí a app Claude Desktop pode registar um alias `claude.exe` que abre a app em vez
+/// do Claude Code.
+fn e_alias_da_loja(pasta: &Path) -> bool {
+    let t = pasta.to_string_lossy().to_lowercase().replace('\\', "/");
+    t.trim_end_matches('/').ends_with("microsoft/windowsapps")
 }
 
 /// Existe e, fora do Windows, pode correr.
@@ -269,7 +278,7 @@ impl ClaudeCode {
                 if let Some(casa) = casa {
                     v.push(casa.join(".local").join("bin").join("claude.exe"));
                 }
-                for d in pastas_do_path(entorno.path.as_ref()) {
+                for d in pastas_do_path(entorno.path.as_ref()).into_iter().filter(|d| !e_alias_da_loja(d)) {
                     v.push(d.join("claude.exe"));
                     v.push(d.join("claude.cmd"));
                 }
@@ -288,6 +297,11 @@ impl ClaudeCode {
         let proibida = |nome: &OsStr| {
             let n = nome.to_string_lossy();
             let n = if plataforma == Plataforma::Windows { n.to_ascii_uppercase() } else { n.into_owned() };
+            // `CLAUDE_CODE_GIT_BASH_PATH` fica: é como o utilizador diz ao Claude Code onde está o Git Bash no Windows
+            // (a mensagem de erro dele manda defini-la). Não é uma sessão nem uma chave.
+            if n == "CLAUDE_CODE_GIT_BASH_PATH" || (plataforma == Plataforma::Windows && n.eq_ignore_ascii_case("CLAUDE_CODE_GIT_BASH_PATH")) {
+                return false;
+            }
             n.starts_with("CLAUDE") || n.starts_with("ANTHROPIC_")
         };
         let mut env: Vec<(OsString, OsString)> = base.into_iter().filter(|(k, _)| !proibida(k)).collect();
@@ -348,10 +362,10 @@ impl ClaudeCode {
             b
         });
         let mut guarda = Guarda::nova(filho);
-        let saiu = guarda.esperar_saida(Duration::from_secs(10)).is_some();
-        if !saiu {
+        if !matches!(guarda.esperar_saida(Duration::from_secs(10), &AtomicBool::new(false)), Saida::Saiu(_)) {
             return None;
         }
+        // O Job Object já foi fechado: nada que o claude tenha lançado segura o pipe.
         let b = leitor.join().ok()?;
         let t = String::from_utf8_lossy(&b).trim().to_string();
         (!t.is_empty()).then_some(t)
@@ -402,9 +416,20 @@ impl Drop for PastaPedido {
     }
 }
 
+/// Como acabou a espera pela saída do processo.
+enum Saida {
+    /// Saiu por si, com este código.
+    Saiu(Option<i32>),
+    /// Não saiu a tempo e foi morto.
+    Morto,
+    Cancelado,
+}
+
 /// O processo `claude`. Largá-lo mata-o (a ele e, no Windows, a tudo o que ele lançou: o Job Object).
 struct Guarda {
     filho: Option<Child>,
+    /// Já se sabe que saiu (e o código).
+    codigo: Option<Option<i32>>,
     #[cfg(windows)]
     job: Option<crate::motor::job::Job>,
 }
@@ -415,42 +440,66 @@ impl Guarda {
         let job = crate::motor::job::Job::com(&filho);
         Guarda {
             filho: Some(filho),
+            codigo: None,
             #[cfg(windows)]
             job,
         }
     }
 
-    /// Mata o processo (e a árvore, no Windows) e espera por ele até `ESPERA_MORTE`.
-    fn matar(&mut self) {
+    fn fechar_job(&mut self) {
         #[cfg(windows)]
         {
-            // Fechar o último handle do Job Object mata todos os processos dele, com os netos.
+            // Fechar o último handle do Job Object mata todos os processos dele, com os netos (que podiam ficar
+            // com os pipes abertos e prender quem os lê ou escreve).
             self.job = None;
         }
+    }
+
+    /// Mata o processo (e a árvore, no Windows) e espera por ele até `ESPERA_MORTE`.
+    fn matar(&mut self) {
+        self.fechar_job();
         if let Some(f) = self.filho.take() {
             let _ = encerrar_com_limite(f, ESPERA_MORTE);
         }
     }
 
-    /// Espera que o processo saia por si; passado `limite` mata-o. `Some(código)` se saiu sozinho.
-    fn esperar_saida(&mut self, limite: Duration) -> Option<Option<i32>> {
+    /// O processo principal já saiu? Se sim, fecha-se logo o Job Object: o que ele deixou para trás morre.
+    fn terminou(&mut self) -> bool {
+        if self.codigo.is_some() {
+            return true;
+        }
+        let Some(f) = self.filho.as_mut() else { return false };
+        let codigo = match f.try_wait() {
+            Ok(Some(estado)) => estado.code(),
+            Ok(None) => return false,
+            Err(_) => None,
+        };
+        self.filho = None;
+        self.codigo = Some(codigo);
+        self.fechar_job();
+        true
+    }
+
+    /// Espera que o processo saia por si, olhando de 10 em 10 ms para `cancelado`; passado `limite` mata-o.
+    fn esperar_saida(&mut self, limite: Duration, cancelado: &AtomicBool) -> Saida {
         let fim = Instant::now() + limite;
         loop {
-            match self.filho.as_mut()?.try_wait() {
-                Ok(Some(estado)) => {
-                    self.filho = None;
-                    return Some(estado.code());
-                }
-                Ok(None) if Instant::now() < fim => thread::sleep(Duration::from_millis(10)),
-                Ok(None) => break,
-                Err(_) => {
-                    self.filho = None;
-                    return Some(None);
-                }
+            if self.terminou() {
+                return Saida::Saiu(self.codigo.flatten());
             }
+            if self.filho.is_none() {
+                return Saida::Morto;
+            }
+            if cancelado.load(Ordering::SeqCst) {
+                self.matar();
+                return Saida::Cancelado;
+            }
+            if Instant::now() >= fim {
+                self.matar();
+                return Saida::Morto;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        self.matar();
-        None
     }
 }
 
@@ -504,10 +553,17 @@ impl Claude for ClaudeCode {
         let mut cmd = self.preparar(&Self::argumentos(&p.modelo, p.esforco, &ficheiro_sistema));
         // Pasta vazia: sem CLAUDE.md de nenhum projeto.
         cmd.current_dir(&pasta.caminho).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut filho = cmd.spawn().map_err(|e| erro_ao_lancar(&e))?;
-        let stdin = filho.stdin.take().expect("stdin pedido como pipe");
-        let stdout = filho.stdout.take().expect("stdout pedido como pipe");
-        let stderr = filho.stderr.take().expect("stderr pedido como pipe");
+        let filho = cmd.spawn().map_err(|e| erro_ao_lancar(&e))?;
+        // Largar um `Child` não o mata: a guarda fica logo, para que qualquer erro daqui para a frente o mate.
+        let mut guarda = Guarda::nova(filho);
+        let (stdin, stdout, stderr) = {
+            let f = guarda.filho.as_mut().expect("acabou de ser lançado");
+            (
+                f.stdin.take().expect("stdin pedido como pipe"),
+                f.stdout.take().expect("stdout pedido como pipe"),
+                f.stderr.take().expect("stderr pedido como pipe"),
+            )
+        };
 
         // O stdout e o stderr leem-se sempre, em threads à parte e até ao fim: o Claude Code sai logo a seguir à
         // última linha, e o que ainda não coubesse no pipe perdia-se (era a linha do resultado).
@@ -547,25 +603,30 @@ impl Claude for ClaudeCode {
             })
             .map_err(|e| ErroClaude::Falhou(e.to_string()))?;
 
-        let mut guarda = Guarda::nova(filho);
-        let entrada = EntradaUtilizador { tipo: "user", message: Mensagem { role: "user", content: &p.conteudo } };
-
-        // A mensagem pode ter dezenas de MB (PDFs em base64): escreve-se noutra thread, direto para o pipe, enquanto
-        // esta lê a saída. Se o processo fechar ou for morto a meio, a escrita dá erro (que se ignora).
-        let lido = thread::scope(|s| -> Result<(Leitura, Option<Option<i32>>), ErroClaude> {
-            s.spawn(move || {
+        // A mensagem pode ter dezenas de MB (PDFs em base64): escreve-se noutra thread, direto do serializador para o
+        // pipe, enquanto esta lê a saída. A thread é dona dos blocos (uma cópia que se larga logo que a escrita
+        // acaba) e não se espera por ela: se o processo nunca ler, ou um descendente segurar o pipe, `gerar` segue
+        // depois da morte limitada do processo e a thread acaba quando o pipe se partir.
+        let conteudo = p.conteudo.clone();
+        thread::Builder::new()
+            .name("recap-claude-entrada".into())
+            .spawn(move || {
+                let entrada = EntradaUtilizador { tipo: "user", message: Mensagem { role: "user", content: &conteudo } };
                 let mut w = BufWriter::with_capacity(1 << 20, stdin);
                 if serde_json::to_writer(&mut w, &entrada).is_ok() {
                     let _ = w.write_all(b"\n");
                 }
                 let _ = w.flush();
                 // `stdin` fecha-se ao largar `w`: o claude sabe que a mensagem acabou.
-            });
+            })
+            .map_err(|e| ErroClaude::Falhou(e.to_string()))?;
 
+        let lido = (|| -> Result<(Leitura, Option<Option<i32>>), ErroClaude> {
             let mut leitura = Leitura { acumulador: AcumuladorStream::default(), resultado: None, uso_5h: None, reinicio: None };
             let mut mensagens = 0;
             let mut lote = LoteDeTexto::novo();
             let mut resultado_em: Option<Instant> = None;
+            let mut saiu_em: Option<Instant> = None;
             loop {
                 if cancelou() {
                     guarda.matar();
@@ -619,6 +680,14 @@ impl Claude for ClaudeCode {
                         if resultado_em.is_some_and(|t| t.elapsed() >= GRACA_DEPOIS_DO_RESULTADO) {
                             break;
                         }
+                        // O processo saiu mas o stdout não fecha: um descendente segura o pipe. Dá-se um momento
+                        // às últimas linhas e segue-se (no Windows o Job Object já os matou).
+                        if saiu_em.is_none() && guarda.terminou() {
+                            saiu_em = Some(Instant::now());
+                        }
+                        if saiu_em.is_some_and(|t| t.elapsed() >= GRACA_DEPOIS_DE_SAIR) {
+                            break;
+                        }
                     }
                 }
             }
@@ -626,9 +695,13 @@ impl Claude for ClaudeCode {
                 ao_receber(Evento::Texto(resto));
             }
             // A saída acabou: o processo sai já (ou mata-se, sem ficar à espera dele para sempre).
-            let codigo = guarda.esperar_saida(Duration::from_secs(5));
+            let codigo = match guarda.esperar_saida(Duration::from_secs(5), cancelado) {
+                Saida::Saiu(c) => Some(c),
+                Saida::Morto => None,
+                Saida::Cancelado => return Err(ErroClaude::Cancelado),
+            };
             Ok((leitura, codigo))
-        });
+        })();
         // O processo já não existe (saiu ou foi morto): o stderr fecha-se e dá-se-lhe um momento a acabar de ler.
         drop(guarda);
         let (leitura, codigo) = lido?;

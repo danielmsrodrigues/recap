@@ -535,6 +535,7 @@ fn ambiente_sem_variaveis_de_sessao_nem_chaves() {
         Plataforma::Windows,
     );
     assert_eq!(w.len(), 3, "{w:?}");
+    assert!(!w.iter().any(|(k, _)| k == "claudecode"));
     assert_eq!(procurar(&w, "Path").as_deref(), Some("C:\\bin"));
     assert_eq!(procurar(&w, "SystemRoot").as_deref(), Some("C:\\Windows"));
     assert_eq!(procurar(&w, "CLAUDE_CODE_MAX_OUTPUT_TOKENS").as_deref(), Some("64000"));
@@ -841,6 +842,8 @@ enum Resp {
     Sse(String),
     /// 200 com este SSE e fica à espera, sem fechar nem mais nada.
     SseEParado(String),
+    /// Recebe o pedido, espera tantos ms e responde com este SSE.
+    Atrasada(u64, String),
     /// Recebe o pedido e nunca responde.
     Muda,
 }
@@ -921,6 +924,7 @@ fn servidor(roteiro: Vec<Resp>) -> Servidor {
                             Resp::Http { estado, cabecalhos, corpo } => Resp::Http { estado: *estado, cabecalhos: cabecalhos.clone(), corpo: corpo.clone() },
                             Resp::Sse(c) => Resp::Sse(c.clone()),
                             Resp::SseEParado(c) => Resp::SseEParado(c.clone()),
+                            Resp::Atrasada(ms, c) => Resp::Atrasada(*ms, c.clone()),
                             Resp::Muda => Resp::Muda,
                         }
                     } else {
@@ -947,6 +951,10 @@ fn servidor(roteiro: Vec<Resp>) -> Servidor {
                         while !parar3.load(Ordering::SeqCst) {
                             thread::sleep(Duration::from_millis(20));
                         }
+                    }
+                    Resp::Atrasada(ms, corpo) => {
+                        thread::sleep(Duration::from_millis(ms));
+                        let _ = s.write_all(format!("{cabeca}{corpo}").as_bytes());
                     }
                     Resp::Muda => {
                         while !parar3.load(Ordering::SeqCst) {
@@ -1252,4 +1260,111 @@ fn api_envia_tokens_de_cache_e_texto_em_lotes() {
     assert_eq!(c.texto(), esperado);
     assert!(c.eventos.len() < 100, "{} eventos", c.eventos.len());
     assert_eq!((r.geracao.cache_read_tokens, r.geracao.cache_write_tokens), (5, 6));
+}
+
+// ---------------------------------------------------------------------------
+// Ronda de correções 1
+// ---------------------------------------------------------------------------
+
+#[test]
+fn o_caminho_do_git_bash_passa_o_filtro_do_ambiente() {
+    // O Claude Code manda defini-la quando não acha o Git Bash: sem ela o utilizador não tem como o corrigir.
+    let base = vec![os("CLAUDE_CODE_GIT_BASH_PATH", "C:\\Git\\bin\\bash.exe"), os("CLAUDE_CODE_OAUTH_TOKEN", "t"), os("CLAUDE_CODE_GIT_BASH_PATH_2", "x")];
+    let u = ClaudeCode::ambiente_de(base.clone(), Plataforma::Unix);
+    assert_eq!(procurar(&u, "CLAUDE_CODE_GIT_BASH_PATH").as_deref(), Some("C:\\Git\\bin\\bash.exe"));
+    assert_eq!(procurar(&u, "CLAUDE_CODE_OAUTH_TOKEN"), None);
+    assert_eq!(procurar(&u, "CLAUDE_CODE_GIT_BASH_PATH_2"), None, "só esse nome exato");
+    // No Windows, com qualquer caixa.
+    let w = ClaudeCode::ambiente_de(vec![os("Claude_Code_Git_Bash_Path", "D:\\bash.exe"), os("ANTHROPIC_API_KEY", "k")], Plataforma::Windows);
+    assert_eq!(procurar(&w, "Claude_Code_Git_Bash_Path").as_deref(), Some("D:\\bash.exe"));
+    assert_eq!(procurar(&w, "ANTHROPIC_API_KEY"), None);
+}
+
+#[test]
+fn a_procura_salta_o_alias_do_windowsapps() {
+    let base = PathBuf::from("casa").join("Ana");
+    let alias = base.join("AppData").join("Local").join("Microsoft").join("WindowsApps");
+    let real = PathBuf::from("ferramentas").join("claude");
+    let e = EntornoBusca {
+        casa: Some(PathBuf::from("casa").join("outra")),
+        appdata: None,
+        path: Some(std::env::join_paths([alias.clone(), real.clone()]).unwrap()),
+    };
+    let existe = existentes(&[&alias.join("claude.exe"), &real.join("claude.cmd")]);
+    // O alias (que abriria a app Claude Desktop) é ignorado, mesmo existindo e vindo primeiro.
+    assert_eq!(ClaudeCode::localizar_com("", &e, Plataforma::Windows, &existe), Some(real.join("claude.cmd")));
+    // Com a caixa trocada e barras ao contrário (como o Windows as escreve).
+    let estranha = PathBuf::from("X\\APPDATA\\local\\MICROSOFT\\windowsapps\\");
+    let e2 = EntornoBusca { casa: None, appdata: None, path: Some(std::env::join_paths([estranha.clone()]).unwrap()) };
+    assert_eq!(ClaudeCode::localizar_com("", &e2, Plataforma::Windows, &existentes(&[&estranha.join("claude.exe")])), None);
+    // Uma pasta com nome parecido não é ignorada.
+    let parecida = PathBuf::from("x").join("Microsoft").join("WindowsAppsExtra");
+    let e3 = EntornoBusca { casa: None, appdata: None, path: Some(std::env::join_paths([parecida.clone()]).unwrap()) };
+    assert_eq!(ClaudeCode::localizar_com("", &e3, Plataforma::Windows, &existentes(&[&parecida.join("claude.exe")])), Some(parecida.join("claude.exe")));
+}
+
+#[test]
+fn api_o_tempo_de_leitura_por_omissao_e_o_do_swift() {
+    assert_eq!(ClaudeApi::nova("k".into()).tempo_de_leitura(), Duration::from_secs(600));
+}
+
+#[test]
+fn api_espera_por_um_servidor_lento_dentro_do_limite_e_desiste_fora_dele() {
+    // Ainda sem cabeçalhos passado o limite de leitura: é Rede, não se fica à espera para sempre.
+    let s = servidor(vec![Resp::Atrasada(1200, sse_normal())]);
+    let a = api(&s).com_tentativas(1).com_tempo_de_leitura(Duration::from_millis(300));
+    let e = correr(&a, &pedido("x")).resultado.unwrap_err();
+    assert!(matches!(e, ErroClaude::Rede(_)), "{e:?}");
+    // Mais lento do que o limite pequeno do teste mas dentro do limite configurado: espera-se, uma só vez.
+    let s = servidor(vec![Resp::Atrasada(600, sse_normal())]);
+    let a = api(&s).com_tentativas(1).com_tempo_de_leitura(Duration::from_secs(5));
+    assert_eq!(correr(&a, &pedido("x")).resultado.unwrap().texto, "# Aula 1");
+    assert_eq!(s.pedidos().len(), 1);
+}
+
+#[test]
+fn cancelar_com_o_claude_a_nunca_ler_a_entrada_nao_prende() {
+    let base = Pasta::nova();
+    let mut p = pedido("nao_le_entrada");
+    p.conteudo = vec![Bloco::Pdf { base64: "A".repeat(24 * 1024 * 1024) }];
+    let cancelado = Arc::new(AtomicBool::new(false));
+    let c2 = cancelado.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        c2.store(true, Ordering::SeqCst);
+    });
+    let t0 = Instant::now();
+    let c = correr_com(&falso(&base.0), &p, &cancelado, |_| {});
+    assert_eq!(c.resultado.unwrap_err(), ErroClaude::Cancelado);
+    assert!(t0.elapsed() < Duration::from_secs(3), "demorou {:?}", t0.elapsed());
+    assert!(vazia(&base.0), "a pasta do pedido ficou");
+}
+
+#[test]
+fn o_processo_sai_mas_um_descendente_segura_os_pipes() {
+    // O pai sai logo, sem resultado; o neto fica 10 s com os pipes abertos. Não se espera por ele.
+    let base = Pasta::nova();
+    let t0 = Instant::now();
+    let c = correr(&falso(&base.0), &pedido("neto"));
+    assert_eq!(c.resultado.unwrap_err(), ErroClaude::Falhou("o pai saiu".into()));
+    assert!(t0.elapsed() < Duration::from_secs(6), "demorou {:?}", t0.elapsed());
+    assert!(vazia(&base.0));
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelar_depois_de_o_stdout_fechar_e_o_processo_continuar() {
+    // O stdout fecha-se com o processo ainda vivo: a espera pela saída também olha para o cancelamento.
+    let base = Pasta::nova();
+    let cancelado = Arc::new(AtomicBool::new(false));
+    let c2 = cancelado.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(600));
+        c2.store(true, Ordering::SeqCst);
+    });
+    let t0 = Instant::now();
+    let c = correr_com(&falso(&base.0), &pedido("fecha_stdout"), &cancelado, |_| {});
+    assert_eq!(c.resultado.unwrap_err(), ErroClaude::Cancelado);
+    assert!(t0.elapsed() < Duration::from_secs(4), "demorou {:?}", t0.elapsed());
+    assert!(vazia(&base.0));
 }

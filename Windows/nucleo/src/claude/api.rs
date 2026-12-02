@@ -36,6 +36,7 @@ pub struct ClaudeApi {
     tentativas: u32,
     /// Multiplica as esperas entre tentativas (1 = as verdadeiras); os testes põem 0.
     escala_espera: f64,
+    leitura: Duration,
 }
 
 // A chave nunca sai por aqui.
@@ -70,7 +71,7 @@ enum Msg {
 
 impl ClaudeApi {
     pub fn nova(chave: String) -> ClaudeApi {
-        ClaudeApi { chave, base: BASE_PREDEFINIDA.to_string(), precos: TabelaPrecos::default(), tentativas: 4, escala_espera: 1.0 }
+        ClaudeApi { chave, base: BASE_PREDEFINIDA.to_string(), precos: TabelaPrecos::default(), tentativas: 4, escala_espera: 1.0, leitura: Duration::from_secs(600) }
     }
 
     /// Outro endereço base (os testes apontam-no a um servidor local).
@@ -93,6 +94,17 @@ impl ClaudeApi {
     pub fn com_escala_de_espera(mut self, escala: f64) -> ClaudeApi {
         self.escala_espera = escala.max(0.0);
         self
+    }
+
+    /// Quanto tempo a ligação pode estar parada (sem um byte) antes de se dar por perdida; 600 s, como o
+    /// `timeoutInterval` do Swift. No ureq 3 isto vale também para a espera pelos cabeçalhos.
+    pub fn com_tempo_de_leitura(mut self, t: Duration) -> ClaudeApi {
+        self.leitura = t;
+        self
+    }
+
+    pub fn tempo_de_leitura(&self) -> Duration {
+        self.leitura
     }
 
     fn url(&self) -> String {
@@ -159,10 +171,10 @@ impl ClaudeApi {
         let parar = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         {
-            let (url, chave, corpo, parar) = (self.url(), self.chave.clone(), corpo.clone(), parar.clone());
+            let (url, chave, corpo, parar, leitura) = (self.url(), self.chave.clone(), corpo.clone(), parar.clone(), self.leitura);
             thread::Builder::new()
                 .name("recap-claude-api".into())
-                .spawn(move || trabalhar(&url, &chave, &corpo, &parar, &tx))
+                .spawn(move || trabalhar(&url, &chave, &corpo, &parar, leitura, &tx))
                 .map_err(|e| ErroClaude::Falhou(e.to_string()))?;
         }
         let mut acumulador = AcumuladorStream::default();
@@ -205,7 +217,7 @@ impl ClaudeApi {
 }
 
 /// A thread do pedido: liga-se, envia, e passa as linhas `data:` do stream.
-fn trabalhar(url: &str, chave: &str, corpo: &Arc<Vec<u8>>, parar: &AtomicBool, tx: &Sender<Msg>) {
+fn trabalhar(url: &str, chave: &str, corpo: &Arc<Vec<u8>>, parar: &AtomicBool, leitura: Duration, tx: &Sender<Msg>) {
     let agente: ureq::Agent = ureq::Agent::config_builder()
         // Os códigos 4xx e 5xx tratam-se aqui, com o corpo e os cabeçalhos.
         .http_status_as_error(false)
@@ -213,9 +225,11 @@ fn trabalhar(url: &str, chave: &str, corpo: &Arc<Vec<u8>>, parar: &AtomicBool, t
         .max_redirects(0)
         .max_redirects_will_error(false)
         .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(600)))
-        // A API manda `ping` a meio do stream: dois minutos sem nada é uma ligação perdida.
-        .timeout_per_read(Some(Duration::from_secs(120)))
+        // No ureq 3 o `timeout_per_read` também cobre a espera pelos cabeçalhos: é ele o limite de "ligação parada"
+        // (a API manda `ping` a meio do stream). Não se põe menos que no Swift, senão cada expiração era um
+        // pedido novo (e pago) repetido até 4 vezes.
+        .timeout_recv_response(Some(leitura))
+        .timeout_per_read(Some(leitura))
         .build()
         .into();
     let resposta = agente
