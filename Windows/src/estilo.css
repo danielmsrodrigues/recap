@@ -32,8 +32,9 @@
   --marcador: #ffe58a;
   --ponto: #e5383b;
   --sombra: 0 8px 32px rgb(0 0 0 / 18%), 0 0 1px rgb(0 0 0 / 30%);
-  --cor-cadeira: hsl(var(--matiz) 60% 45%);
-  --fundo-sigla: hsl(var(--matiz) 62% 70%);
+  /* Saturação e luz das cores das cadeiras; o matiz é de cada uma, por isso a cor faz-se em .cor e .sigla, não aqui. */
+  --tom-cadeira: 60% 45%;
+  --tom-sigla: 62% 70%;
   --veu: rgb(0 0 0 / 30%);
   --letra: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --letra-grande: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
@@ -67,8 +68,8 @@
     --marcador: #7a6210;
     --ponto: #ff5a5f;
     --sombra: 0 8px 32px rgb(0 0 0 / 50%), 0 0 1px rgb(255 255 255 / 35%);
-    --cor-cadeira: hsl(var(--matiz) 69% 67%);
-    --fundo-sigla: hsl(var(--matiz) 55% 66%);
+    --tom-cadeira: 69% 67%;
+    --tom-sigla: 55% 66%;
     --veu: rgb(0 0 0 / 45%);
   }
 }
@@ -197,8 +198,7 @@ small {
   gap: 8px;
   min-height: 32px;
   padding: 5px 12px;
-  border: 1px solid var(--traco);
-  border-bottom-color: var(--subtil-forte);
+  border: 1px solid var(--traco-forte);
   border-radius: 4px;
   background: var(--peca);
   white-space: nowrap;
@@ -257,7 +257,8 @@ input[type="text"], input[type="date"], .caixa {
 }
 
 input { user-select: text; }
-input::placeholder { color: var(--texto-2); opacity: 1; }
+input[type="text"] { text-overflow: ellipsis; }
+input::placeholder { color: var(--texto-2); opacity: 1; text-overflow: ellipsis; }
 input:hover, .caixa:hover { background: var(--peca-sobre); }
 
 input:focus {
@@ -434,6 +435,8 @@ input:focus {
 .vazio .botao { margin-top: 8px; color: var(--texto); }
 .vazio .botao.principal { color: var(--sobre-acento); }
 
+.sem-recap { max-width: 480px; margin: 20vh auto 0; padding: 24px; text-align: center; user-select: text; }
+
 /* ---------------------------------------------------------------- As três colunas */
 
 .janela {
@@ -536,7 +539,7 @@ input:focus {
   width: 20px;
   height: 20px;
   border-radius: 5px;
-  background: var(--fundo-sigla);
+  background: hsl(var(--matiz) var(--tom-sigla));
   font-size: 9px;
   line-height: 1;
   font-weight: 700;
@@ -548,7 +551,7 @@ input:focus {
   width: 8px;
   height: 8px;
   border-radius: 2px;
-  background: var(--cor-cadeira);
+  background: hsl(var(--matiz) var(--tom-cadeira));
 }
 
 .trabalho-da-fila .nome { display: block; }

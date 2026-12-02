@@ -211,7 +211,12 @@ jobs:
         if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
         run: cargo test -p recap --test pdf_windows -- --nocapture
 
-      # Mesmo com os testes do áudio ou dos PDFs a falhar, o instalador compila-se: assim uma só corrida mostra tudo.
+      # Os comandos da janela, a vigia da pasta (ReadDirectoryChangesW a sério) e a ponte do Tauri, com uma janela fingida.
+      - name: Testes da janela (comandos, vigia da pasta, ponte do Tauri)
+        if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
+        run: cargo test -p recap --no-fail-fast --test comandos --test vigia --test ipc -- --nocapture
+
+      # Mesmo com os testes do áudio, dos PDFs ou da janela a falhar, o instalador compila-se: assim uma só corrida mostra tudo.
       - name: Compilar o instalador
         id: instalador
         if: ${{ !cancelled() && steps.motores.outcome == 'success' }}

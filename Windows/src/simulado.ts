@@ -3,7 +3,7 @@
 
 import type { Api, Eventos } from "./api";
 import type {
-  Aula, AulaAberta, Cadeira, Curso, ErroUi, Etapa, Job, PedidoAula, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
+  Arranque, Aula, AulaAberta, Cadeira, Curso, ErroUi, Etapa, Job, PedidoAula, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
 } from "./tipos";
 
 export const CASOS = [
@@ -16,6 +16,8 @@ export const CASOS = [
   { id: "a-gerar", nome: "Uns apontamentos a chegar do Claude" },
   { id: "falhou", nome: "Um trabalho falhado, com o vídeo em falta" },
   { id: "pausa", nome: "O Claude sem sessão, com apontamentos à espera" },
+  { id: "por-gravar", nome: "Uma transcrição feita que o disco não deixou gravar" },
+  { id: "caminhos", nome: "Um trabalho com o caminho da aula escrito de outra forma" },
   { id: "concluido", nome: "Um trabalho concluído com avisos" },
   { id: "avisos", nome: "Avisos da fila e das definições do Recap" },
   { id: "guia", nome: "Uma cadeira com guia de estudo e uma aula do Mac que o usa" },
@@ -23,6 +25,7 @@ export const CASOS = [
   { id: "nomes", nome: "Nomes enormes, com HTML e sem espaços" },
   { id: "primeira-vez", nome: "Preparar o Recap: falta o Claude Code e o modelo" },
   { id: "sem-sessao", nome: "Preparar o Recap: falta só iniciar sessão no Claude" },
+  { id: "claude-parado", nome: "Preparar o Recap: o Claude Code está lá, mas não responde ao verificar" },
   { id: "sem-modelo", nome: "Preparar o Recap: falta só o modelo, com uma transferência a meio" },
   { id: "modelo-erro", nome: "Preparar o Recap: a transferência do modelo falhou" },
   { id: "erro", nome: "A pasta das aulas não se lê" },
@@ -34,6 +37,10 @@ export interface Simulado extends Api {
   chamadas: { nome: string; pedido?: unknown }[];
   /** O próximo pedido deste comando falha assim. */
   falhar(comando: keyof Api, erro: ErroUi): void;
+  /** A próxima resposta deste comando, já com os dados de agora, só chega quando se chamar o que isto devolve. */
+  adiar(comando: keyof Api): () => void;
+  /** A próxima importação cria a cadeira nova e falha a criar a aula. */
+  falharDepoisDaCadeira(): void;
   /** Passa um bocado do trabalho e do download em curso. */
   avancar(): void;
   acabar(avisos?: string[]): void;
@@ -94,12 +101,17 @@ interface Detalhe {
   edicoesManuais?: boolean;
 }
 
-export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Date } = {}): Simulado {
+/** Como `chave_do_caminho` no Rust. */
+const chaveDe = (pasta: string) => pasta.normalize("NFC").toLowerCase().replaceAll("/", "\\");
+
+export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Date; cores?: Arranque["cores"] } = {}): Simulado {
   const agora = opcoes.agora ?? new Date();
   const ha = (dias: number, hora = 10) => new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() - dias, hora, 7).toISOString();
   const ouvintes = new Map<string, Set<(d: never) => void>>();
   const emitir = <E extends keyof Eventos>(evento: E, dados: Eventos[E]) => ouvintes.get(evento)?.forEach((f) => f(dados as never));
   const falhas = new Map<string, ErroUi>();
+  const adiadas = new Map<string, Promise<void>>();
+  let cadeiraSemAula = false;
   const chamadas: Simulado["chamadas"] = [];
   const detalhes = new Map<string, Detalhe>();
   let proximo = 1;
@@ -110,12 +122,12 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     const pasta = `${RAIZ}\\${cadeira}\\${ha(dias).slice(0, 10)}_${tema || `Aula ${n}`}`;
     detalhes.set(pasta, d);
     return {
-      pasta, cadeira, titulo: tema ? `Aula ${n} · ${tema}` : `Aula ${n}`, tema: tema || `Aula ${n}`, numero: n, data: ha(dias), criadaEm: ha(dias, 18),
+      pasta, chave: chaveDe(pasta), cadeira, titulo: tema ? `Aula ${n} · ${tema}` : `Aula ${n}`, tema: tema || `Aula ${n}`, numero: n, data: ha(dias), criadaEm: ha(dias, 18),
       duracao: 5520, revista: false, temTranscricao: true, temApontamentos: true, temPdfs: false, ...extra,
     };
   };
   const cadeira = (nome: string, aulas: Aula[], extra: Partial<Cadeira> = {}): Cadeira => ({
-    nome, pasta: `${RAIZ}\\${nome}`, idioma: "pt", cor: null, semestre: SEM2, temGuia: false, porLer: null, aulas, aulasPorLer: [],
+    nome, pasta: `${RAIZ}\\${nome}`, chave: chaveDe(`${RAIZ}\\${nome}`), idioma: "pt", cor: null, semestre: SEM2, temGuia: false, porLer: null, aulas, aulasPorLer: [],
     proximoTitulo: `Aula ${aulas.length + 1}`, ...extra,
   });
   const video = (nome: string, existe = true) => ({ nome, caminho: `D:\\Gravações\\${nome}`, existe });
@@ -177,13 +189,13 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     { etapa: "apontamentos", nome: "Gerar apontamentos", fase: "pendente", progresso: null, detalhe: null, ...p },
   ];
   const job = (a: Pick<Aula, "pasta" | "titulo">, estado: Job["estado"], x: Partial<Job> = {}): Job => ({
-    id: `job-${proximo++}`, pasta: a.pasta, curso: "", titulo: a.titulo, estado, erro: null, avisos: [], etapas: etapas({}, {}, {}), texto: "",
+    id: `job-${proximo++}`, pasta: a.pasta, chave: chaveDe(a.pasta), curso: "", titulo: a.titulo, estado, erro: null, avisos: [], etapas: etapas({}, {}, {}), texto: "", porGuardar: false,
     gerarApontamentos: true, soApontamentos: false, ...x,
   });
   const saltadas = { fase: "saltada", detalhe: null } as const;
   const feitas = [{ fase: "concluida", progresso: 1, detalhe: "1 h 32 min de áudio" }, { fase: "concluida", progresso: 1, detalhe: "412 frases · Large v3 Turbo" }] as const;
   const encontrar = (tema: string): Aula => [...porCurso.values()].flat().flatMap((c) => c.aulas).find((a) => a.tema.startsWith(tema))!;
-  const daAula = (pasta: string) => [...porCurso.values()].flat().flatMap((c) => c.aulas).find((a) => a.pasta === pasta);
+  const daAula = (pasta: string) => [...porCurso.values()].flat().flatMap((c) => c.aulas).find((a) => a.chave === chaveDe(pasta));
 
   // MARK: A preparação
 
@@ -192,6 +204,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     modelo: { nome: "Large v3 Turbo", bytes: MODELO, descarregado: true, progresso: null, jaTransferidos: 0, pelaFila: false, erro: null, sugerido: false },
     completa: true,
   };
+  let paradoAoVerificar = false;
   const semClaude = (instalado: boolean) => Object.assign(preparacao.claude, { instalado, sessao: false, pronto: false });
   const semModelo = (x: Partial<Preparacao["modelo"]> = {}) => Object.assign(preparacao.modelo, { descarregado: false, sugerido: true, ...x });
 
@@ -262,6 +275,17 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       avisosDaFila = ['A aula "Aula 3 · Sucessões" já não está na pasta das aulas e saiu da fila.'];
       avisosDoRecap = ["As definições do Recap estavam estragadas e voltaram às de origem. O ficheiro antigo ficou em definicoes.por-ler.json."];
       break;
+    case "por-gravar":
+      jobs = [job(encontrar("Aula 5"), "falhou", {
+        erro: 'Não foi possível guardar a transcrição: não se conseguiu gravar o ficheiro: o disco está cheio. A transcrição não se perdeu: enquanto este trabalho estiver na fila e o Recap aberto, "Tentar de novo" só a volta a gravar.',
+        porGuardar: true, etapas: etapas(feitas[0], { fase: "falhou" }, {}),
+      })];
+      break;
+    case "caminhos": {
+      const a = encontrar("Derivadas");
+      jobs = [job({ ...a, pasta: a.pasta.normalize("NFD").toUpperCase() }, "aCorrer", { soApontamentos: true, texto: APONTAMENTOS.slice(0, 200), etapas: etapas(saltadas, saltadas, { fase: "emCurso" }) })];
+      break;
+    }
     case "guia":
       daRaiz().push(estruturas());
       break;
@@ -288,6 +312,11 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       break;
     case "sem-sessao":
       semClaude(true);
+      preparacao.completa = false;
+      break;
+    case "claude-parado":
+      paradoAoVerificar = true;
+      semModelo();
       preparacao.completa = false;
       break;
     case "sem-modelo":
@@ -380,7 +409,10 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     }
     try {
       // Cópias: a interface nunca vê o estado de cá a mudar.
-      return Promise.resolve(structuredClone(f()));
+      const resposta = structuredClone(f());
+      const espera = adiadas.get(nome);
+      adiadas.delete(nome);
+      return espera ? espera.then(() => resposta) : Promise.resolve(resposta);
     } catch (e) {
       return Promise.reject(e);
     }
@@ -394,17 +426,22 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       lista.push(c);
       lista.sort((a, b) => a.nome.localeCompare(b.nome, "pt"));
     }
+    if (cadeiraSemAula) {
+      cadeiraSemAula = false;
+      throw { codigo: "disco", mensagem: "Não foi possível criar a aula: não se conseguiu gravar o ficheiro: o disco está cheio." };
+    }
     const a = aula(p.cadeira, c.aulas.length + 1, "", 0, { titulo: p.titulo, tema: p.titulo, temTranscricao: false, temApontamentos: false, duracao: null, data: `${p.data}T12:00:00Z` }, { video: doVideo ? video(doVideo) : undefined });
     a.pasta = `${c.pasta}\\${p.data}_${p.titulo}`;
+    a.chave = chaveDe(a.pasta);
     detalhes.set(a.pasta, { video: doVideo ? video(doVideo) : undefined });
     c.aulas = [a, ...c.aulas].sort((x, y) => y.data.localeCompare(x.data));
     c.proximoTitulo = `Aula ${c.aulas.length + 1}`;
     return a;
   };
   const juntar = (a: Aula, x: Partial<Job>) => {
-    const ativo = jobs.some((j) => j.pasta === a.pasta && ["emEspera", "aCorrer", "pausado"].includes(j.estado));
+    const ativo = jobs.some((j) => j.chave === a.chave && ["emEspera", "aCorrer", "pausado"].includes(j.estado));
     if (ativo) return;
-    jobs = [...jobs.filter((j) => j.pasta !== a.pasta), job(a, "emEspera", { ...x, etapas: x.soApontamentos ? etapas(saltadas, saltadas, {}) : etapas({}, {}, x.gerarApontamentos ? {} : saltadas) })];
+    jobs = [...jobs.filter((j) => j.chave !== a.chave), job(a, "emEspera", { ...x, etapas: x.soApontamentos ? etapas(saltadas, saltadas, {}) : etapas({}, {}, x.gerarApontamentos ? {} : saltadas) })];
     emitir("fila", null);
   };
   const existe = (pasta: string): Aula => {
@@ -417,6 +454,12 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   return {
     chamadas,
     falhar: (comando, erro) => void falhas.set(comando, erro),
+    adiar(comando) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      adiadas.set(comando, promise);
+      return resolve;
+    },
+    falharDepoisDaCadeira: () => void (cadeiraSemAula = true),
     avancar,
     acabar,
     mudarPorFora() {
@@ -426,7 +469,8 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     },
     reparar: () => void (estragada = false),
     instalarClaude(comSessao) {
-      Object.assign(preparacao.claude, { instalado: true, sessao: comSessao, pronto: comSessao });
+      paradoAoVerificar = false;
+      Object.assign(preparacao.claude, { instalado: true, sessao: comSessao, pronto: comSessao, erro: null });
       preparacao.completa = comSessao && preparacao.modelo.descarregado;
     },
     pedirFecho: (motivo) => emitir("fecho-pedido", motivo),
@@ -440,7 +484,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         if (--aOuvir === 0) arrastos.forEach((a) => document.removeEventListener(a, aArrastar));
       });
     },
-    arranque: () => pedido("arranque", undefined, () => ({ versao: "0.1.0", cores: null, pastaDasAulas: RAIZ, avisos: avisosDoRecap })),
+    arranque: () => pedido("arranque", undefined, () => ({ versao: "0.1.0", cores: opcoes.cores ?? null, pastaDasAulas: RAIZ, avisos: avisosDoRecap })),
     cursos: () =>
       pedido("cursos", undefined, () => {
         if (estragada) throw { codigo: "disco", mensagem: "Não foi possível ler a pasta das aulas: não se consegue ler o ficheiro: o acesso foi negado." };
@@ -468,7 +512,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         const tem = (t: string) => palavras.every((p) => dobrar(t).includes(p));
         const lista: Resultado[] = [];
         for (const a of (porCurso.get(curso) ?? []).flatMap((c) => c.aulas).sort((x, y) => y.data.localeCompare(x.data))) {
-          const daqui = (r: Pick<Resultado, "origem" | "trecho" | "inicio">) => lista.push({ pasta: a.pasta, titulo: a.titulo, cadeira: a.cadeira, ...r });
+          const daqui = (r: Pick<Resultado, "origem" | "trecho" | "inicio">) => lista.push({ pasta: a.pasta, chave: a.chave, titulo: a.titulo, cadeira: a.cadeira, ...r });
           if (tem(a.titulo)) daqui({ origem: "titulo", trecho: a.titulo, inicio: null });
           // Só algumas aulas têm a fala, para não serem todas iguais.
           if (a.temTranscricao && a.numero === 4) segmentos.filter((s) => tem(s.texto)).slice(0, 3).forEach((s) => daqui({ origem: "transcricao", trecho: s.texto, inicio: s.inicio }));
@@ -481,7 +525,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       pedido("importarVideo", p, () => {
         const a = criar(p, "gravação.mp4");
         juntar(a, { gerarApontamentos: p.gerar, curso: p.curso });
-        return { pasta: a.pasta, cadeira: p.cadeira };
+        return { pasta: a.pasta, chave: a.chave, cadeira: p.cadeira };
       }),
     localizarVideo: (pasta) =>
       pedido("localizarVideo", pasta, () => {
@@ -493,12 +537,12 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       }),
     gerarApontamentos: (pasta) => pedido("gerarApontamentos", pasta, () => juntar(existe(pasta), { soApontamentos: true, gerarApontamentos: true })),
     transcrever: (pasta, gerar) => pedido("transcrever", { pasta, gerar }, () => juntar(existe(pasta), { gerarApontamentos: gerar })),
-    filaEstado: (pasta) => pedido("filaEstado", pasta, () => ({ jobs: jobs.map((j) => (j.pasta === pasta ? j : { ...j, texto: "" })), pausa, avisos: avisosDaFila })),
+    filaEstado: (pasta) => pedido("filaEstado", pasta, () => ({ jobs: jobs.map((j) => (pasta !== null && j.chave === chaveDe(pasta) ? j : { ...j, texto: "" })), pausa, avisos: avisosDaFila })),
     filaCancelar: (id) => pedido("filaCancelar", id, () => mudar(id, { estado: "cancelado", texto: "", etapas: etapas({}, {}, {}) })),
     filaRepetir: (id) =>
       pedido("filaRepetir", id, () => {
         pausa = null;
-        mudar(id, { estado: "emEspera", erro: null, avisos: [], etapas: etapas({}, {}, {}) });
+        mudar(id, { estado: "emEspera", erro: null, porGuardar: false, avisos: [], etapas: etapas({}, {}, {}) });
       }),
     filaRemover: (id) =>
       pedido("filaRemover", id, () => {
@@ -518,7 +562,13 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       }),
     preparacao: (verificar) =>
       pedido("preparacao", verificar, () => {
-        preparacao.claude.versao = verificar && preparacao.claude.instalado ? "2.1.40 (Claude Code)" : null;
+        const c = preparacao.claude;
+        if (verificar && c.instalado) {
+          c.versao = paradoAoVerificar ? null : "2.1.40 (Claude Code)";
+          c.erro = paradoAoVerificar ? "O Claude Code está em C:\\Users\\Ana\\.local\\bin\\claude.exe mas não respondeu. Volta a instalá-lo." : null;
+          c.pronto = c.sessao && !c.erro;
+          preparacao.completa = c.pronto && preparacao.modelo.descarregado;
+        }
         return preparacao;
       }),
     modeloDescarregar: () =>
@@ -531,6 +581,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         preparacao.modelo.progresso = null;
         emitir("modelo", null);
       }),
+    fechoVisto: () => pedido("fechoVisto", undefined, () => undefined),
     fechar: (sim) => pedido("fechar", sim, () => undefined),
   };
 }

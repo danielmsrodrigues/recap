@@ -52,6 +52,7 @@ fn criar_aplicacao(app: &AppHandle) -> tauri::Result<Arc<Aplicacao>> {
         servicos,
         descargas,
         fila_json: pastas.locais.join("fila.json"),
+        vigiar: vigia::vigiar_a_serio(),
         avisar: Box::new(move |aviso| {
             let evento = match aviso {
                 Aviso::Fila => "fila",
@@ -138,6 +139,7 @@ pub fn run() {
             comandos::preparacao,
             comandos::modelo_descarregar,
             comandos::modelo_cancelar,
+            comandos::fecho_visto,
             comandos::fechar,
         ])
         .build(tauri::generate_context!())

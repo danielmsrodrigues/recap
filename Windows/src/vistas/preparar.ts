@@ -35,16 +35,16 @@ function passo(n: number, titulo: string, feito: boolean, ...corpo: Filho[]): No
   );
 }
 
-function comando(texto: string): No {
-  return h("div", { classe: "comando" }, h("code", {}, texto), botaoIcone("copiar", `Copiar ${texto}`, () => void copiar(texto)));
-}
-
-async function copiar(texto: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(texto);
-  } catch {
-    // Sem autorização para a área de transferência, o texto seleciona-se à mão.
-  }
+function comando(loja: Loja, texto: string): No {
+  const folha = loja.e.folhas.find((f) => f.tipo === "preparar");
+  const copia = folha?.tipo === "preparar" && folha.copia?.texto === texto ? folha.copia : null;
+  return h(
+    "div",
+    { classe: "comando" },
+    h("code", {}, texto),
+    h("small", { role: "status" }, copia && (copia.ok ? "Copiado" : "Não foi possível copiar. Seleciona o texto.")),
+    botaoIcone(copia?.ok ? "visto" : "copiar", `Copiar ${texto}`, () => void loja.copiar(texto)),
+  );
 }
 
 function claude(loja: Loja, { claude: c }: Preparacao, aVerificar: boolean): No {
@@ -57,7 +57,7 @@ function claude(loja: Loja, { claude: c }: Preparacao, aVerificar: boolean): No 
       1, "Claude", false,
       !c.sessao && h("p", {}, "O Claude Code está instalado. Falta iniciar sessão com a tua conta Claude (Pro ou Max)."),
       erro,
-      !c.sessao && h("ol", { classe: "instrucoes" }, h("li", {}, "Abre o PowerShell (procura-o no menu Iniciar) e corre:", comando("claude")), h("li", {}, "Segue o que aparecer: o login faz-se no browser. No fim, escreve /exit e volta aqui.")),
+      !c.sessao && h("ol", { classe: "instrucoes" }, h("li", {}, "Abre o PowerShell (procura-o no menu Iniciar) e corre:", comando(loja, "claude")), h("li", {}, "Segue o que aparecer: o login faz-se no browser. No fim, escreve /exit e volta aqui.")),
       verificar,
     );
   }
@@ -67,8 +67,8 @@ function claude(loja: Loja, { claude: c }: Preparacao, aVerificar: boolean): No 
     h(
       "ol",
       { classe: "instrucoes" },
-      h("li", {}, "Abre o PowerShell (procura-o no menu Iniciar) e corre:", comando(INSTALAR)),
-      h("li", {}, "Fecha essa janela, abre outra e corre:", comando("claude")),
+      h("li", {}, "Abre o PowerShell (procura-o no menu Iniciar) e corre:", comando(loja, INSTALAR)),
+      h("li", {}, "Fecha essa janela, abre outra e corre:", comando(loja, "claude")),
       h("li", {}, "Inicia sessão no browser que se abre. No fim, escreve /exit e volta aqui."),
     ),
     erro, verificar,

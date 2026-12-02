@@ -1,8 +1,6 @@
 //! Os números pela ponte do Tauri, nos dois sentidos. O núcleo liga o `arbitrary_precision` do `serde_json`, e isso vale
 //! para a app toda: um número dentro de um enum com etiqueta ou de um `flatten` deixa de se ler. Os DTO não usam nem um
 //! nem outro; aqui vê-se que os números passam a sério, com uma janela fingida.
-//! (No Windows os testes que levam o Tauri precisam de um manifesto que o `cargo test` não dá; a ponte é a mesma.)
-#![cfg(not(windows))]
 
 use recap_lib::dto::*;
 use serde_json::{json, Value};
@@ -35,6 +33,7 @@ fn estado() -> EstadoFilaDto {
     let job = JobDto {
         id: "1".into(),
         pasta: "C:\\Aulas\\Álgebra\\x".into(),
+        chave: "c:/aulas/álgebra/x".into(),
         curso: Some("".into()),
         titulo: "Aula 1".into(),
         estado: "aCorrer".into(),
@@ -44,6 +43,7 @@ fn estado() -> EstadoFilaDto {
         texto: "".into(),
         gerar_apontamentos: true,
         so_apontamentos: false,
+        por_guardar: false,
     };
     EstadoFilaDto { jobs: vec![job], pausa: None, avisos: vec![] }
 }
@@ -81,7 +81,7 @@ fn os_numeros_passam_inteiros_pela_ponte() {
                 cmd: cmd.into(),
                 callback: CallbackFn(0),
                 error: CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
+                url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
                 // Como chega do WebView2: JSON em texto, lido pelo serde_json da app.
                 body: InvokeBody::Json(serde_json::from_str(corpo).unwrap()),
                 headers: Default::default(),

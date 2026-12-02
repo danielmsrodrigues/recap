@@ -439,16 +439,20 @@ impl Biblioteca {
 
 /// Um caminho escrito de outra forma (acentos em NFC ou NFD e, no Windows, maiúsculas, `/` e o prefixo dos caminhos longos) é o mesmo.
 pub fn mesmo_caminho(a: &Path, b: &Path) -> bool {
-    fn partes(p: &Path) -> Vec<String> {
-        let texto = p.to_string_lossy();
-        let sem_prefixo = match texto.strip_prefix(r"\\?\UNC\") {
-            Some(resto) => format!(r"\\{resto}"),
-            None => texto.strip_prefix(r"\\?\").unwrap_or(&texto).to_string(),
-        };
-        let dobrar = |s: &str| if cfg!(windows) { nfc(s).to_lowercase() } else { nfc(s) };
-        Path::new(&sem_prefixo).components().filter(|c| *c != Component::CurDir).map(|c| dobrar(&c.as_os_str().to_string_lossy())).collect()
-    }
-    partes(a) == partes(b)
+    chave_do_caminho(a) == chave_do_caminho(b)
+}
+
+/// A forma única de um caminho, só para comparar (nunca para abrir): dois caminhos são o mesmo se e só se têm a mesma
+/// chave. As partes separam-se por `/`, por isso o que está dentro de uma pasta começa pela chave dela e `/`.
+pub fn chave_do_caminho(p: &Path) -> String {
+    let texto = p.to_string_lossy();
+    let sem_prefixo = match texto.strip_prefix(r"\\?\UNC\") {
+        Some(resto) => format!(r"\\{resto}"),
+        None => texto.strip_prefix(r"\\?\").unwrap_or(&texto).to_string(),
+    };
+    let dobrar = |s: &str| if cfg!(windows) { nfc(s).to_lowercase() } else { nfc(s) };
+    let partes = Path::new(&sem_prefixo).components().filter(|c| *c != Component::CurDir);
+    partes.map(|c| dobrar(&c.as_os_str().to_string_lossy())).collect::<Vec<_>>().join("/")
 }
 
 /// Quem lê o `aula.json` para o voltar a gravar tem de ter isto na mão: a fila e a interface mexem nele em threads

@@ -148,6 +148,12 @@ pub async fn modelo_cancelar(app: App<'_>) -> R<()> {
     .await
 }
 
+#[tauri::command]
+pub async fn fecho_visto(app: App<'_>) -> R<()> {
+    app.fecho_visto();
+    Ok(())
+}
+
 /// A resposta à pergunta que a página faz quando recebe `fecho-pedido`.
 #[tauri::command]
 pub async fn fechar(app: App<'_>, janela: WebviewWindow, sim: bool) -> R<()> {

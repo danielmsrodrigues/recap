@@ -16,7 +16,7 @@ export const estaPorRever = (a: Aula): boolean => a.temApontamentos && !a.revist
 export const porRever = (cadeiras: Cadeira[]): Aula[] => todasAsAulas(cadeiras).filter(estaPorRever);
 
 /** Depois de marcar uma como revista: a mais recente das outras. */
-export const proximaPorRever = (pasta: string, cadeiras: Cadeira[]): Aula | undefined => porRever(cadeiras).find((a) => a.pasta !== pasta);
+export const proximaPorRever = (chave: string, cadeiras: Cadeira[]): Aula | undefined => porRever(cadeiras).find((a) => a.chave !== chave);
 
 /** As aulas dos últimos 7 dias. */
 export function semana(cadeiras: Cadeira[], agora: Date): Aula[] {

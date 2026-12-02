@@ -4,11 +4,11 @@ import { dataCurta, dataLonga, duracao, megas, nomeDoDia, tempo } from "../src/d
 import type { Aula, Cadeira } from "../src/tipos";
 
 const aula = (pasta: string, data: string, extra: Partial<Aula> = {}): Aula => ({
-  pasta, cadeira: "Álgebra", titulo: pasta, tema: pasta, numero: 1, data, criadaEm: data, duracao: null,
+  pasta, chave: pasta, cadeira: "Álgebra", titulo: pasta, tema: pasta, numero: 1, data, criadaEm: data, duracao: null,
   revista: false, temTranscricao: true, temApontamentos: true, temPdfs: false, ...extra,
 });
 const cadeira = (nome: string, aulas: Aula[], extra: Partial<Cadeira> = {}): Cadeira => ({
-  nome, pasta: nome, idioma: "es", cor: null, semestre: { ano: 1, numero: 1, nome: "1.º ano · 1.º semestre" }, temGuia: false,
+  nome, pasta: nome, chave: nome, idioma: "es", cor: null, semestre: { ano: 1, numero: 1, nome: "1.º ano · 1.º semestre" }, temGuia: false,
   porLer: null, aulas, aulasPorLer: [], proximoTitulo: "Aula 1", ...extra,
 });
 

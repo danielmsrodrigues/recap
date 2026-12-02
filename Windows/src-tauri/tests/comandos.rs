@@ -19,6 +19,7 @@ use recap_lib::descargas::{Descargas, Quem};
 use recap_lib::dto::*;
 use recap_lib::servicos::{Credenciais, SemCredenciais, ServicosDaApp};
 use recap_lib::sistema::{Cores, Sistema};
+use recap_lib::vigia::{vigiar_a_serio, Armar};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -78,10 +79,18 @@ struct Banco {
 }
 
 fn banco() -> Banco {
-    banco_com(Box::new(|_, _, _, _| panic!("este teste não descarrega modelos")))
+    banco_com(sem_modelos())
+}
+
+fn sem_modelos() -> Transferir {
+    Box::new(|_, _, _, _| panic!("este teste não descarrega modelos"))
 }
 
 fn banco_com(transferir: Transferir) -> Banco {
+    banco_a_vigiar(transferir, vigiar_a_serio())
+}
+
+fn banco_a_vigiar(transferir: Transferir, vigiar: Armar) -> Banco {
     let pasta = Pasta::nova();
     let raiz = pasta.caminho("Aulas");
     fs::create_dir_all(&raiz).unwrap();
@@ -95,6 +104,7 @@ fn banco_com(transferir: Transferir) -> Banco {
         servicos: servicos.clone(),
         descargas: Arc::new(Descargas::com(pasta.caminho("modelos"), transferir)),
         fila_json: pasta.caminho("Recap/fila.json"),
+        vigiar,
         avisar: Box::new(move |a| destes.lock().unwrap().push(a)),
     });
     Banco { pasta, raiz, servicos, sistema, app, avisos }
@@ -346,6 +356,29 @@ fn a_preparacao_ve_o_claude_e_so_o_corre_quando_se_pede() {
     assert_eq!((c.pronto, c.versao.as_deref()), (true, Some("2.1.0 (Claude Code)")));
 }
 
+#[test]
+fn uma_verificacao_que_falhou_vale_ate_se_verificar_outra_vez_ou_mudar_a_instalacao() {
+    let b = banco();
+    let exe = b.pasta.caminho("bin/claude");
+    escrever(&exe, "um");
+    *b.sistema.claude.lock().unwrap() = Some(exe.clone());
+    b.sistema.sessao.store(true, SeqCst);
+    assert!(b.app.preparacao(true).unwrap().claude.erro.is_some());
+    // O progresso do modelo e a janela a voltar à frente perguntam sem verificar: continua a não estar bem.
+    let c = b.app.preparacao(false).unwrap().claude;
+    assert!(!c.pronto && c.erro.unwrap().contains("não respondeu"));
+    // Voltou a instalar-se: o que se sabia já não vale.
+    escrever(&exe, "outro, maior");
+    let c = b.app.preparacao(false).unwrap().claude;
+    assert!(c.pronto && c.erro.is_none());
+    *b.sistema.versao.lock().unwrap() = Some("2.1".into());
+    b.app.preparacao(true).unwrap();
+    assert_eq!(b.app.preparacao(false).unwrap().claude.versao.as_deref(), Some("2.1"));
+    *b.sistema.claude.lock().unwrap() = None;
+    let c = b.app.preparacao(false).unwrap().claude;
+    assert!(!c.instalado && c.versao.is_none() && c.erro.is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Cursos, cadeiras e aulas
 // ---------------------------------------------------------------------------
@@ -546,6 +579,30 @@ fn um_video_que_o_windows_nao_le_nao_deixa_nada_na_pasta() {
     assert_eq!(b.app.importar_video(p).unwrap_err().codigo, "data");
 }
 
+/// Com a pasta tão funda que a cadeira cabe no tamanho máximo de um caminho e a aula já não.
+#[cfg(target_os = "macos")]
+#[test]
+fn se_a_aula_nao_se_cria_a_cadeira_acabada_de_criar_tambem_nao_fica() {
+    let b = banco();
+    let mut funda = b.pasta.caminho("funda");
+    while funda.as_os_str().len() < 780 {
+        funda = funda.join("x".repeat(100));
+    }
+    funda = funda.join("y".repeat(905 - funda.as_os_str().len()));
+    fs::create_dir_all(&funda).unwrap();
+    escrever(&b.pasta.caminho("Recap/definicoes.json"), &format!("{{\"pastaAulas\":\"{}\"}}", funda.display()));
+    let v = b.oferecer("aula.mp4");
+    let mut p = b.pedido(&v, "Cálculo");
+    p.titulo = "t".repeat(80);
+    assert_eq!(b.app.importar_video(p.clone()).unwrap_err().codigo, "disco");
+    assert!(nomes_na_pasta(&funda).is_empty(), "{:?}", nomes_na_pasta(&funda));
+    // Uma que já lá estava não se toca.
+    fs::create_dir_all(funda.join("Cálculo")).unwrap();
+    p.nova = false;
+    assert_eq!(b.app.importar_video(p).unwrap_err().codigo, "disco");
+    assert_eq!(nomes_na_pasta(&funda), ["Cálculo"]);
+}
+
 #[test]
 fn criar_uma_aula_sem_video() {
     let b = banco();
@@ -595,6 +652,7 @@ fn a_fila_diz_como_vai_e_so_manda_o_texto_da_aula_aberta() {
     ate("o texto chegar", || b.app.fila_estado(Some(&pasta)).unwrap().jobs[0].texto == "# Derivadas");
     assert_eq!(b.app.fila_estado(None).unwrap().jobs[0].texto, "");
     let j = b.job_da(&pasta);
+    assert!(!j.por_guardar);
     assert_eq!((j.estado.as_str(), j.curso.as_deref(), j.so_apontamentos), ("aCorrer", Some(""), true));
     assert_eq!(j.etapas.iter().map(|e| e.fase.as_str()).collect::<Vec<_>>(), ["saltada", "saltada", "emCurso"]);
     assert!(b.avisos.lock().unwrap().contains(&Aviso::Fila));
@@ -603,6 +661,36 @@ fn a_fila_diz_como_vai_e_so_manda_o_texto_da_aula_aberta() {
     b.app.fila_remover(&j.id).unwrap();
     assert!(b.app.fila_estado(None).unwrap().jobs.is_empty());
     assert_eq!(b.app.fila_cancelar("não é um id").unwrap_err().codigo, "fila");
+}
+
+#[test]
+fn o_mesmo_caminho_escrito_de_outra_forma_tem_a_mesma_chave() {
+    let b = banco();
+    let a = b.aula("Álgebra", "2026-10-01_Lição 1", "Aula 1", dia(2026, 10, 1));
+    com_transcricao(&a);
+    let portao = Arc::new(AtomicBool::new(false));
+    let p = portao.clone();
+    b.servicos.claude.eventos.lock().unwrap().push(nucleo::Evento::Texto("# Derivadas".into()));
+    b.servicos.claude.a_meio(move |_, c| while !p.load(SeqCst) && !c.load(SeqCst) { std::thread::sleep(Duration::from_millis(1)) });
+    b.servicos.claude.responder(resposta("# x"));
+    // Como viria de uma fila guardada antes, ou de um disco do Mac; no Windows, também com outra caixa e outras barras.
+    let mut outra = s(&a).replace("Álgebra", "A\u{301}lgebra").replace("Lição", "Lic\u{327}a\u{303}o");
+    if cfg!(windows) {
+        outra = outra.to_uppercase().replace('\\', "/");
+    }
+    assert_ne!(outra, s(&a));
+    b.app.gerar_apontamentos(&s(&a)).unwrap();
+    let chave = |c: &str| nucleo::biblioteca::chave_do_caminho(Path::new(c));
+    assert_eq!(chave(&outra), chave(&s(&a)));
+    let l = b.app.cadeiras("").unwrap();
+    let j = &b.app.fila_estado(None).unwrap().jobs[0];
+    assert_eq!((&j.chave, &j.chave), (&l.cadeiras[0].aulas[0].chave, &chave(&outra)));
+    ate("o texto, pedido com o outro caminho", || b.app.fila_estado(Some(&outra)).unwrap().jobs[0].texto == "# Derivadas");
+    assert!(b.app.a_fila_esta_em(&Path::new(&outra).join("apontamentos.md")));
+    // Um vizinho cujo nome começa igual não é de lá.
+    assert!(!b.app.a_fila_esta_em(Path::new(&format!("{outra}0/aula.json"))));
+    portao.store(true, SeqCst);
+    ate("acabar", || b.app.fila_estado(None).unwrap().jobs[0].estado == "concluido");
 }
 
 #[test]
@@ -648,6 +736,14 @@ fn com_uma_aula_a_meio_pergunta_antes_de_fechar_e_ela_continua_ao_reabrir() {
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Fechar);
     b.app.arranque();
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar"));
+    // Com a pergunta à vista, carregar outra vez no X nunca fecha, passe o tempo que passar.
+    b.app.fecho_visto();
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar"));
+    // Sem a página dizer que a mostra, ao fim de um bocado o X fecha.
+    assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar"));
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(b.app.pedido_de_fecho(), Fecho::Fechar);
     assert_eq!(b.app.fechar(false), false);
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar"));
     assert_eq!(b.app.fechar(true), true);
@@ -667,6 +763,39 @@ fn com_trabalho_por_gravar_tambem_pergunta() {
     assert_eq!(motivo(&[(ACorrer, None), (Falhou, Some("X. Os apontamentos novos não se perderam: …"))]), Some("porGuardar"));
     assert_eq!(motivo(&[(Falhou, Some("Sem rede.")), (EmEspera, None), (Concluido, None)]), None);
     assert_eq!(motivo(&[(ACorrer, None)]), Some("aProcessar"));
+}
+
+#[test]
+fn sair_nao_espera_pela_vigia_da_pasta() {
+    let presa = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let soltar = presa.clone();
+    let chegou = Arc::new(AtomicBool::new(false));
+    let ch = chegou.clone();
+    // Uma pasta de rede que não responde.
+    let b = banco_a_vigiar(sem_modelos(), Box::new(move |_, _| {
+        ch.store(true, SeqCst);
+        let mut solta = presa.0.lock().unwrap();
+        while !*solta {
+            solta = presa.1.wait(solta).unwrap();
+        }
+        None
+    }));
+    let v = b.oferecer("aula.mp4");
+    let portao = b.servicos.prender_o_motor();
+    b.app.importar_video(b.pedido(&v, "Cálculo")).unwrap();
+    portao.esperar_chegada();
+    let a = b.app.clone();
+    let a_ler = std::thread::spawn(move || a.cursos().unwrap());
+    ate("a vigia ficar presa", || chegou.load(SeqCst));
+    let inicio = std::time::Instant::now();
+    b.app.atualizar();
+    b.app.terminar();
+    assert!(inicio.elapsed() < Duration::from_secs(4), "{:?}", inicio.elapsed());
+    assert!(fs::read_to_string(b.pasta.caminho("Recap/fila.json")).unwrap().contains("emEspera"));
+    // E quem lia a pasta também não ficou preso.
+    a_ler.join().unwrap();
+    *soltar.0.lock().unwrap() = true;
+    soltar.1.notify_all();
 }
 
 #[test]

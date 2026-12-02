@@ -14,14 +14,14 @@ export function aulasDoFiltro(loja: Loja): Aula[] {
   switch (filtro.tipo) {
     case "porRever": return porRever(cadeiras);
     case "semana": return semana(cadeiras, loja.agora());
-    case "cadeira": return loja.cadeiraDe(filtro.pasta)?.aulas ?? [];
+    case "cadeira": return loja.cadeiraDe(filtro.chave)?.aulas ?? [];
     default: return todasAsAulas(cadeiras);
   }
 }
 
 export function colunaDasAulas(loja: Loja): No {
   const { e } = loja;
-  const cadeira = e.filtro.tipo === "cadeira" ? loja.cadeiraDe(e.filtro.pasta) : undefined;
+  const cadeira = e.filtro.tipo === "cadeira" ? loja.cadeiraDe(e.filtro.chave) : undefined;
   const aulas = aulasDoFiltro(loja);
   const faltam = aulas.filter(estaPorRever).length;
   const titulo = { inicio: "Todas as aulas", todas: "Todas as aulas", porRever: "Por rever", semana: "Esta semana", cadeira: cadeira?.nome ?? "Cadeira" }[e.filtro.tipo];
@@ -41,8 +41,8 @@ export function colunaDasAulas(loja: Loja): No {
       {
         classe: "rolo",
         // Enquanto um trabalho corre, a fila avisa dez vezes por segundo: a lista só se refaz se mudar alguma coisa nela.
-        memo: [e.cadeiras, e.filtro, e.semestre, e.selecao, e.pesquisa, e.resultados, e.fila.jobs.find((j) => j.estado === "aCorrer")?.pasta, loja.agora().toDateString()],
-        chave: aProcurar ? "resultados" : e.filtro.tipo === "inicio" ? "todas" : `${e.filtro.tipo}${cadeira?.pasta ?? ""}`,
+        memo: [e.cadeiras, e.filtro, e.semestre, e.selecao, e.pesquisa, e.resultados, e.fila.jobs.find((j) => j.estado === "aCorrer")?.chave, loja.agora().toDateString()],
+        chave: aProcurar ? "resultados" : e.filtro.tipo === "inicio" ? "todas" : `${e.filtro.tipo}${cadeira?.chave ?? ""}`,
       },
       () => aProcurar ? resultados(loja) : [aulas.length > 0 ? listaDeAulas(loja, aulas, !cadeira) : semAulas(loja, cadeira), cadeira && porLer(loja, cadeira)],
     ),
@@ -76,17 +76,17 @@ function campoDeProcura(loja: Loja): No {
 function listaDeAulas(loja: Loja, aulas: Aula[], comDias: boolean): No {
   const { selecao } = loja.e;
   const cores = matizes(loja.cadeiras());
-  const comFoco = aulas.some((a) => a.pasta === selecao) ? selecao : aulas[0].pasta;
-  const linha = (a: Aula) => linhaDaAula(loja, a, cores.get(a.cadeira) ?? 215, a.pasta === comFoco);
+  const comFoco = aulas.some((a) => a.chave === selecao) ? selecao : aulas[0].chave;
+  const linha = (a: Aula) => linhaDaAula(loja, a, cores.get(a.cadeira) ?? 215, a.chave === comFoco);
   const tecla = (ev: KeyboardEvent) => {
     const opcoes = [...(ev.currentTarget as Element).querySelectorAll<HTMLElement>('[role="option"]')];
     const i = opcoes.indexOf((ev.target as Element).closest<HTMLElement>('[role="option"]')!);
     const para = ev.key === "Enter" || ev.key === " " ? i : andar(ev.key, i, opcoes.length);
     if (para === null || para < 0) return;
     ev.preventDefault();
-    const { pasta } = opcoes[para].dataset;
+    const { chave } = opcoes[para].dataset;
     opcoes[para].focus();
-    if (pasta) loja.abrirAula(pasta);
+    if (chave) loja.abrirAula(chave);
   };
   return h(
     "div",
@@ -101,14 +101,14 @@ function listaDeAulas(loja: Loja, aulas: Aula[], comDias: boolean): No {
 }
 
 function linhaDaAula(loja: Loja, a: Aula, matiz: number, comFoco: boolean): No {
-  const job = loja.jobDe(a.pasta);
+  const job = loja.jobDe(a.chave);
   const aCorrer = job?.estado === "aCorrer";
   const estado = aCorrer ? "A processar…" : a.temApontamentos ? null : a.temTranscricao ? "Sem apontamentos" : "Por transcrever";
   return h(
     "div",
     {
-      role: "option", chave: a.pasta, classe: "aula", "data-pasta": a.pasta, tabindex: comFoco ? "0" : "-1",
-      "aria-selected": String(loja.e.selecao === a.pasta), ao: { click: () => loja.abrirAula(a.pasta) },
+      role: "option", chave: a.chave, classe: "aula", "data-chave": a.chave, tabindex: comFoco ? "0" : "-1",
+      "aria-selected": String(loja.e.selecao === a.chave), ao: { click: () => loja.abrirAula(a.chave) },
     },
     h("span", { classe: "tema" }, a.tema),
     " ",
@@ -166,18 +166,18 @@ function resultados(loja: Loja): Filho {
   if (!lista.length) return h("p", { classe: "nota", role: "status" }, "Nada encontrado em nenhuma aula.");
   const grupos: Resultado[][] = [];
   for (const r of lista) {
-    if (grupos.at(-1)?.[0].pasta === r.pasta) grupos.at(-1)!.push(r);
+    if (grupos.at(-1)?.[0].chave === r.chave) grupos.at(-1)!.push(r);
     else grupos.push([r]);
   }
   return grupos.map((g) =>
     h(
       "section",
-      { classe: "grupo-de-resultados", chave: g[0].pasta },
+      { classe: "grupo-de-resultados", chave: g[0].chave },
       h("h3", { title: `${g[0].titulo} · ${g[0].cadeira}` }, `${g[0].titulo} · ${g[0].cadeira}`),
       g.map((r) =>
         h(
           "button",
-          { type: "button", classe: "resultado", title: ONDE[r.origem], ao: { click: () => loja.abrirAula(r.pasta, r.inicio ?? undefined) } },
+          { type: "button", classe: "resultado", title: ONDE[r.origem], ao: { click: () => loja.abrirAula(r.chave, r.inicio ?? undefined) } },
           r.inicio === null ? icone(r.origem === "titulo" ? "texto" : "documento") : h("time", {}, tempo(r.inicio)),
           h("span", {}, soLeitor(`${ONDE[r.origem]}: `), realcar(r.trecho, pesquisa)),
         ),

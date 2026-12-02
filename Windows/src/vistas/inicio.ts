@@ -41,10 +41,10 @@ export function inicio(loja: Loja): No {
           faltam.slice(0, A_VISTA).map((a) =>
             h(
               "li",
-              { chave: a.pasta },
+              { chave: a.chave },
               h(
                 "button",
-                { type: "button", ao: { click: () => loja.abrirAula(a.pasta) } },
+                { type: "button", ao: { click: () => loja.abrirAula(a.chave) } },
                 cor(cores.get(a.cadeira) ?? 215), h("span", { classe: "nome" }, a.titulo, h("small", {}, `${a.cadeira} · Aula ${a.numero} · ${dataCurta(a.data)}`)), icone("seguir"),
               ),
             ),

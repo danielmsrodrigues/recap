@@ -14,7 +14,7 @@ export function barraLateral(loja: Loja): No {
   const { e } = loja;
   const cadeiras = loja.cadeiras();
   const cores = matizes(cadeiras);
-  const igual = (f: Filtro) => f.tipo === e.filtro.tipo && (f.tipo !== "cadeira" || (e.filtro.tipo === "cadeira" && e.filtro.pasta === f.pasta));
+  const igual = (f: Filtro) => f.tipo === e.filtro.tipo && (f.tipo !== "cadeira" || (e.filtro.tipo === "cadeira" && e.filtro.chave === f.chave));
   const linhas: { chave: string; filtro: Filtro }[] = [];
 
   const linha = (chave: string, filtro: Filtro, frente: Filho, nome: string, depois: Filho, dica?: string) => {
@@ -30,7 +30,7 @@ export function barraLateral(loja: Loja): No {
       frente, h("span", { classe: "nome" }, nome), depois,
     );
   };
-  const haEscolhida = e.filtro.tipo !== "cadeira" || cadeiras.some((c) => igual({ tipo: "cadeira", pasta: c.pasta }));
+  const haEscolhida = e.filtro.tipo !== "cadeira" || cadeiras.some((c) => igual({ tipo: "cadeira", chave: c.chave }));
   const lista = (tipo: "inicio" | "todas" | "porRever" | "semana", i: NomeIcone, nome: string, n: number | null) =>
     linha(tipo, { tipo }, icone(i), nome, n ? h("span", { classe: "conta" }, n) : null);
 
@@ -67,7 +67,7 @@ export function barraLateral(loja: Loja): No {
       cadeiras.length > 0 && h("h2", {}, "Cadeiras"),
       cadeiras.map((c) =>
         linha(
-          c.pasta, { tipo: "cadeira", pasta: c.pasta }, quadrado(c.nome, cores.get(c.nome) ?? 215), c.nome,
+          c.chave, { tipo: "cadeira", chave: c.chave }, quadrado(c.nome, cores.get(c.nome) ?? 215), c.nome,
           [c.temGuia && marca("livro", "Tem guia de estudo", "guia"), distintivo(c)], dica(c),
         ),
       ),

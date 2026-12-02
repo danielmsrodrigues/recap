@@ -261,6 +261,33 @@ describe("importar", () => {
     expect(folha()).toBeNull();
   });
 
+  it("no_fim_de_varios_o_foco_volta_a_quem_abriu", async () => {
+    await abrir();
+    const b = botao("Importar vídeo")!;
+    b.focus();
+    await largar("a.mp4", "b.mp4", "c.mp4");
+    for (let i = 0; i < 3; i++) {
+      expect(folha()!.contains(document.activeElement)).toBe(true);
+      await tecla("Escape");
+    }
+    expect(folha()).toBeNull();
+    expect(document.activeElement).toBe(b);
+  });
+
+  it("se_a_cadeira_nova_ficou_criada_a_folha_passa_para_ela", async () => {
+    await abrir("vazia");
+    await largar("a.mp4");
+    await escrever(q("#importar-nova"), "Cálculo");
+    todos('[role="radio"]', folha()!)[1].click();
+    await calma();
+    api.falharDepoisDaCadeira();
+    await carregar("Adicionar à fila");
+    expect(texto(q('[role="alert"]', folha()!))).toContain("o disco está cheio");
+    expect(nome(q('[role="combobox"]', folha()!)!)).toBe("Cadeira: Cálculo");
+    await carregar("Adicionar à fila");
+    expect(folha()).toBeNull();
+  });
+
   it("um_erro_ao_importar_fica_na_folha_com_o_que_se_escreveu", async () => {
     await abrir();
     await largar("mudo.mp4");
@@ -300,6 +327,19 @@ describe("procurar", () => {
     await tecla("Escape", q("#procurar")!);
     expect((q("#procurar") as HTMLInputElement).value).toBe("");
     expect(todos(".resultado").length).toBe(0);
+  });
+
+  it("um_resultado_de_outro_semestre_larga_a_cadeira_que_estava_escolhida", async () => {
+    await abrir("cursos");
+    cadeira("Cálculo").click();
+    await calma();
+    await escrever(q("#procurar"), "ciclos");
+    vi.advanceTimersByTime(300);
+    await calma();
+    q(".resultado")!.click();
+    await escrever(q("#procurar"), "");
+    expect(cadeira("Todas as aulas").getAttribute("aria-current")).toBe("page");
+    expect(aulaDaLista("Ciclos").getAttribute("aria-selected")).toBe("true");
   });
 
   it("sem_resultados_di_lo", async () => {
@@ -388,6 +428,19 @@ describe("a fila", () => {
     await carregar("Fechar", q(".trabalho")!);
     expect(q(".fila")).toBeNull();
     expect(texto(q(".detalhe h1"))).toMatch(/^Tens/);
+  });
+
+  it("fechar_um_trabalho_com_o_que_falta_gravar_pergunta_primeiro", async () => {
+    await abrir("por-gravar");
+    q(".fila button")!.click();
+    await calma();
+    await carregar("Fechar", q(".trabalho")!);
+    expect(tituloDaFolha()).toBe("Perder o trabalho que falta gravar?");
+    await carregar("Cancelar", folha()!);
+    expect(api.chamadas.some((c) => c.nome === "filaRemover")).toBe(false);
+    await carregar("Fechar", q(".trabalho")!);
+    await carregar("Fechar e perder", folha()!);
+    expect(q(".trabalho")).toBeNull();
   });
 
   it("trabalhos_de_outro_curso_so_se_contam", async () => {
@@ -489,6 +542,7 @@ describe("o que não se lê", () => {
   it("cadeiras_aulas_e_preferencias_por_ler_estao_a_vista", async () => {
     await abrir("por-ler");
     expect(texto(q(".faixas"))).toContain("As definições deste curso ainda não se leram");
+    expect(texto(q(".faixas"))).toContain("1 aula ainda não se consegue ler. Está na cadeira dela, ao fundo da lista.");
     expect(q('[title^="Não se consegue ler esta cadeira"]', cadeira("Química"))).toBeTruthy();
     cadeira("Física").click();
     await calma();
@@ -510,6 +564,19 @@ describe("o que não se lê", () => {
     await abrir("vazia");
     expect(texto(q(".detalhe h1"))).toBe("Começa pela primeira aula.");
     expect(botao(/Escolher um vídeo/)).toBeTruthy();
+  });
+
+  it("a_cor_do_windows_entra_assim_que_se_sabe", async () => {
+    document.body.innerHTML = '<div id="app"></div>';
+    api = criarSimulado("normal", { vivo: false, cores: { claro: "#804000", escuro: "#ffd000" } });
+    const soltar = api.adiar("cadeiras");
+    const aAbrir = montar(document.getElementById("app")!, api);
+    await calma();
+    expect(document.documentElement.style.getPropertyValue("--acento-claro")).toBe("#804000");
+    expect(document.documentElement.style.getPropertyValue("--sobre-acento-escuro")).toBe("#000");
+    soltar();
+    app = await aAbrir;
+    document.documentElement.removeAttribute("style");
   });
 
   it("f5_e_as_mudancas_na_pasta_releem", async () => {
@@ -542,6 +609,35 @@ describe("preparar o Recap", () => {
     expect(texto(todos(".passo", folha()!)[0])).toContain("Instalado e com sessão iniciada.");
   });
 
+  it("uma_verificacao_que_falhou_nao_passa_a_verde_sozinha", async () => {
+    await abrir("claude-parado");
+    const passo = () => todos(".passo", folha()!)[0];
+    await carregar("Verificar", passo());
+    expect(texto(passo())).toContain("não respondeu");
+    // O download a andar e a janela a voltar à frente voltam a perguntar, sem verificar.
+    await carregar("Descarregar");
+    api.avancar();
+    window.dispatchEvent(new Event("focus"));
+    await calma();
+    expect(texto(passo())).toContain("não respondeu");
+    expect(passo().classList.contains("feito")).toBe(false);
+    api.instalarClaude(true);
+    await carregar("Verificar", passo());
+    expect(passo().classList.contains("feito")).toBe(true);
+  });
+
+  it("copiar_um_comando_diz_se_conseguiu", async () => {
+    await abrir("primeira-vez");
+    const escreverLa = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: escreverLa } });
+    await carregar(/^Copiar irm/);
+    expect(escreverLa).toHaveBeenCalledWith("irm https://claude.ai/install.ps1 | iex");
+    expect(texto(q(".comando [role=status]"))).toBe("Copiado");
+    escreverLa.mockRejectedValueOnce(new Error("não"));
+    await carregar(/^Copiar irm/);
+    expect(texto(q(".comando [role=status]"))).toContain("Não foi possível copiar");
+  });
+
   it("descarregar_mostra_o_progresso_cancela_e_continua", async () => {
     await abrir("primeira-vez");
     await carregar("Descarregar");
@@ -568,7 +664,115 @@ describe("preparar o Recap", () => {
   });
 });
 
+describe("respostas fora de ordem", () => {
+  const derivadasRevista = () => !!q('[title="Revista"]', aulaDaLista("Derivadas"));
+
+  it("marcar_como_revista_nao_se_desfaz_com_uma_leitura_que_ja_vinha_a_caminho", async () => {
+    await abrir();
+    aulaDaLista("Derivadas").click();
+    await calma();
+    const soltar = api.adiar("cadeiras");
+    api.mudarPorFora();
+    await calma();
+    await carregar("Marcar como revista");
+    expect(derivadasRevista()).toBe(true);
+    soltar();
+    await calma();
+    expect(derivadasRevista()).toBe(true);
+    // E o que mudou por fora também chegou.
+    expect(aulaDaLista("Chegou da nuvem")).toBeTruthy();
+  });
+
+  it("as_releituras_juntam_se_uma_de_cada_vez_e_mais_uma", async () => {
+    await abrir();
+    const soltar = api.adiar("cadeiras");
+    const quantas = () => api.chamadas.filter((c) => c.nome === "cadeiras").length;
+    const antes = quantas();
+    for (let i = 0; i < 5; i++) await tecla("F5", document.body);
+    expect(quantas()).toBe(antes + 1);
+    soltar();
+    await calma();
+    await calma();
+    expect(quantas()).toBe(antes + 2);
+  });
+
+  it("uma_leitura_do_curso_antigo_nao_o_traz_de_volta", async () => {
+    await abrir("cursos");
+    const soltar = api.adiar("cadeiras");
+    await tecla("F5", document.body);
+    await escolher("Curso", "Mestrado em Dados");
+    soltar();
+    await calma();
+    await calma();
+    expect(nome(q('.seletor-curso [role="combobox"]')!)).toBe("Curso: Mestrado em Dados");
+    expect(cadeira("Aprendizagem Automática")).toBeTruthy();
+  });
+
+  it("localizar_o_video_de_uma_aula_nao_tira_o_conteudo_de_outra", async () => {
+    await abrir("falhou");
+    q(".fila button")!.click();
+    await calma();
+    const soltarVideo = api.adiar("localizarVideo");
+    await carregar("Localizar vídeo…");
+    const soltarAula = api.adiar("aula");
+    aulaDaLista("Derivadas").click();
+    await calma();
+    soltarVideo();
+    await calma();
+    soltarAula();
+    await calma();
+    expect(texto(q(".detalhe h1"))).toBe("Aula 4 · Derivadas");
+    expect(todos(".transcricao li").length).toBeGreaterThan(0);
+  });
+
+  it("a_preparacao_le_se_uma_de_cada_vez_e_a_ultima_conta", async () => {
+    await abrir("primeira-vez");
+    const soltar = api.adiar("preparacao");
+    const quantas = () => api.chamadas.filter((c) => c.nome === "preparacao").length;
+    const antes = quantas();
+    window.dispatchEvent(new Event("focus"));
+    api.instalarClaude(true);
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    await calma();
+    expect(quantas()).toBe(antes + 1);
+    soltar();
+    await calma();
+    expect(quantas()).toBe(antes + 2);
+    expect(texto(todos(".passo", folha()!)[0])).toContain("Instalado e com sessão iniciada.");
+  });
+});
+
+describe("caminhos escritos de outra forma", () => {
+  it("o_trabalho_e_da_aula_mesmo_com_outra_caixa_e_outros_acentos", async () => {
+    await abrir("caminhos");
+    expect(texto(aulaDaLista("Derivadas"))).toContain("A processar…");
+    q(".fila button")!.click();
+    await calma();
+    expect(texto(q(".detalhe h1"))).toBe("Aula 4 · Derivadas");
+    expect(aulaDaLista("Derivadas").getAttribute("aria-selected")).toBe("true");
+    expect(q(".trabalho")).toBeTruthy();
+    expect(texto(q(".texto-a-chegar"))).toContain("Séries");
+  });
+});
+
 describe("fechar", () => {
+  it("diz_ao_recap_que_a_pergunta_esta_a_vista_de_cada_vez_que_ele_pergunta", async () => {
+    await abrir("a-transcrever");
+    const vistos = () => api.chamadas.filter((c) => c.nome === "fechoVisto").length;
+    api.pedirFecho("aProcessar");
+    await calma();
+    expect(vistos()).toBe(1);
+    api.pedirFecho("aProcessar");
+    await calma();
+    expect([vistos(), todos('[role="dialog"]').length]).toEqual([2, 1]);
+    // Entretanto passou a haver trabalho por guardar: a pergunta passa a ser essa.
+    api.pedirFecho("porGuardar");
+    await calma();
+    expect([vistos(), todos('[role="dialog"]').length]).toEqual([3, 1]);
+    expect(texto(folha())).toContain("perde-se");
+  });
+
   it("com_uma_aula_a_meio_pergunta_e_diz_que_continua", async () => {
     await abrir("a-transcrever");
     api.pedirFecho("aProcessar");

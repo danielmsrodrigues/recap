@@ -8,7 +8,7 @@ import type {
   Resultado, Semestre, VideoOferecido, Videos,
 } from "./tipos";
 
-export type Filtro = { tipo: "inicio" | "todas" | "porRever" | "semana" } | { tipo: "cadeira"; pasta: string };
+export type Filtro = { tipo: "inicio" | "todas" | "porRever" | "semana" } | { tipo: "cadeira"; chave: string };
 
 /** O que se está a preencher ao importar um vídeo. */
 export interface FolhaImportar {
@@ -34,11 +34,12 @@ export interface FolhaConfirmar {
   sim: string;
   nao: string;
   aoSim: () => void;
-  /** Só a pergunta de fechar o Recap precisa de saber que não. */
   aoNao?: () => void;
+  /** É a pergunta de fechar o Recap, por este motivo. */
+  fecho?: MotivoFecho;
 }
 
-export type Folha = FolhaImportar | FolhaConfirmar | { tipo: "preparar"; aVerificar: boolean };
+export type Folha = FolhaImportar | FolhaConfirmar | { tipo: "preparar"; aVerificar: boolean; copia: { texto: string; ok: boolean } | null };
 
 export interface Estado {
   /** Já se leram os cursos e as cadeiras uma vez. */
@@ -52,12 +53,12 @@ export interface Estado {
   /** A chave do semestre escolhido; `null` = o mais recente. Não se guarda: ao abrir, mostra-se sempre o atual. */
   semestre: string | null;
   filtro: Filtro;
-  /** A pasta da aula aberta. */
+  /** A `chave` da aula aberta. Nada aqui se identifica pelo caminho: o mesmo pode vir escrito de duas maneiras. */
   selecao: string | null;
   aberta: AulaAberta | null;
   erroDaAberta: string | null;
   /** Onde ir na aula aberta (um resultado da procura). */
-  destino: { pasta: string; tempo: number } | null;
+  destino: { chave: string; tempo: number } | null;
   pesquisa: string;
   /** `null` enquanto se procura. */
   resultados: Resultado[] | null;
@@ -98,6 +99,30 @@ export const lembrar = {
 
 export const ativo = (j: Job): boolean => j.estado === "emEspera" || j.estado === "aCorrer" || j.estado === "pausado";
 
+/**
+ * Um pedido de cada vez e, se entretanto se pediu mais vezes, mais um no fim: quantas mudanças chegarem juntas, a última
+ * conta sempre, e nenhuma resposta passa à frente de outra. `f` trata dos seus erros. O que se devolve cumpre-se quando
+ * acabar uma leitura começada depois de se pedir.
+ */
+export function umDeCadaVez(f: () => Promise<void>): () => Promise<void> {
+  let aCorrer: Promise<void> | null = null;
+  let aSeguir: Promise<void> | null = null;
+  const pedir = (): Promise<void> => {
+    if (!aCorrer) {
+      aCorrer = f().finally(() => {
+        aCorrer = null;
+      });
+      return aCorrer;
+    }
+    aSeguir ??= aCorrer.then(() => {
+      aSeguir = null;
+      return pedir();
+    });
+    return aSeguir;
+  };
+  return pedir;
+}
+
 export class Loja {
   e: Estado = {
     pronto: false, erro: null, arranque: null, cursos: [], curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" },
@@ -108,9 +133,12 @@ export class Loja {
   private relogioProcura?: ReturnType<typeof setTimeout>;
   private deixarDeOuvir: (() => void)[] = [];
   /** Sobe a cada pedido: uma resposta que chegue depois de outro pedido já não conta. */
-  private vez = { cadeiras: 0, aula: 0, procura: 0 };
-  private filaAPedir = false;
-  private filaOutraVez = false;
+  private vez = { aula: 0, procura: 0 };
+  /** Sobe quando se muda aqui o que uma leitura a caminho ainda não viu (uma aula marcada, outro curso). */
+  private mudancas = 0;
+  private porVerificar = false;
+  /** O Recap perguntou se pode fechar e ainda não sabe que a pergunta está à vista (ver `app.ts`). */
+  fechoPorConfirmar = false;
 
   constructor(
     readonly api: Api,
@@ -153,21 +181,27 @@ export class Loja {
   // MARK: Os cursos e as cadeiras
 
   /** Volta a ler tudo o que está à vista. */
-  async reler(): Promise<void> {
-    const vez = ++this.vez.cadeiras;
-    try {
-      const cursos = await this.api.cursos();
-      const curso = (cursos.find((c) => c.id === this.e.curso) ?? cursos.find((c) => !c.concluido) ?? cursos[0])?.id ?? "";
-      const cadeiras = await this.api.cadeiras(curso);
-      if (vez !== this.vez.cadeiras) return;
-      this.mudar({ cursos, curso, cadeiras, pronto: true, erro: null });
-      this.acertarSelecao();
-    } catch (e) {
-      if (vez === this.vez.cadeiras) this.mudar({ erro: erroUi(e), pronto: true });
-      return;
+  readonly reler = umDeCadaVez(() => this.relerJa());
+
+  private async relerJa(): Promise<void> {
+    // O que se leu antes de uma mudança feita aqui já não vale: lê-se outra vez em vez de a desfazer no ecrã.
+    for (let visto = -1; visto !== this.mudancas; ) {
+      visto = this.mudancas;
+      try {
+        const cursos = await this.api.cursos();
+        const curso = (cursos.find((c) => c.id === this.e.curso) ?? cursos.find((c) => !c.concluido) ?? cursos[0])?.id ?? "";
+        const cadeiras = await this.api.cadeiras(curso);
+        if (visto !== this.mudancas) continue;
+        this.mudar({ cursos, curso, cadeiras, pronto: true, erro: null });
+        this.acertarSelecao();
+      } catch (e) {
+        if (visto !== this.mudancas) continue;
+        this.mudar({ erro: erroUi(e), pronto: true });
+        return;
+      }
     }
     if (this.e.selecao) await this.lerAula(this.e.selecao);
-    if (this.e.pesquisa.trim()) this.procurar(this.e.pesquisa);
+    if (this.e.pesquisa.trim()) void this.procurar(this.e.pesquisa);
   }
 
   async atualizar(): Promise<void> {
@@ -178,12 +212,13 @@ export class Loja {
   /** A aula aberta ou a cadeira escolhida podem ter desaparecido. */
   private acertarSelecao(): void {
     const { filtro, selecao } = this.e;
-    if (filtro.tipo === "cadeira" && !this.cadeiraDe(filtro.pasta)) this.mudar({ filtro: { tipo: "todas" } });
+    if (filtro.tipo === "cadeira" && !this.cadeiraDe(filtro.chave)) this.mudar({ filtro: { tipo: "todas" } });
     if (selecao && !this.aulaDe(selecao) && !this.jobDe(selecao)) this.mudar({ selecao: null, aberta: null, erroDaAberta: null });
   }
 
   async abrirCurso(id: string): Promise<void> {
     if (id === this.e.curso) return;
+    this.mudancas++;
     lembrar.por("curso", id);
     this.mudar({ curso: id, cadeiras: null, semestre: null, filtro: { tipo: "inicio" }, selecao: null, aberta: null, pesquisa: "", resultados: null });
     await this.reler();
@@ -204,20 +239,27 @@ export class Loja {
     return atual ? this.todas().filter((c) => chaveDoSemestre(c.semestre) === chaveDoSemestre(atual)) : [];
   }
 
-  aulaDe(pasta: string): Aula | undefined {
+  // Tudo por `chave`.
+
+  aulaDe(chave: string): Aula | undefined {
     for (const c of this.todas()) {
-      const a = c.aulas.find((x) => x.pasta === pasta);
+      const a = c.aulas.find((x) => x.chave === chave);
       if (a) return a;
     }
     return undefined;
   }
 
-  cadeiraDe(pasta: string): Cadeira | undefined {
-    return this.todas().find((c) => c.pasta === pasta);
+  cadeiraDe(chave: string): Cadeira | undefined {
+    return this.todas().find((c) => c.chave === chave);
   }
 
-  jobDe(pasta: string): Job | undefined {
-    return this.e.fila.jobs.find((j) => j.pasta === pasta);
+  jobDe(chave: string): Job | undefined {
+    return this.e.fila.jobs.find((j) => j.chave === chave);
+  }
+
+  /** O caminho com que se pede uma aula. */
+  private pastaDe(chave: string): string | null {
+    return this.aulaDe(chave)?.pasta ?? this.jobDe(chave)?.pasta ?? null;
   }
 
   filtrar(filtro: Filtro): void {
@@ -227,28 +269,33 @@ export class Loja {
 
   // MARK: A aula aberta
 
-  abrirAula(pasta: string, tempo?: number): void {
-    const aula = this.aulaDe(pasta);
-    const destino = tempo === undefined ? null : { pasta, tempo };
-    const mesma = pasta === this.e.selecao;
+  abrirAula(chave: string, tempo?: number): void {
+    const aula = this.aulaDe(chave);
+    const destino = tempo === undefined ? null : { chave, tempo };
+    const mesma = chave === this.e.selecao;
+    const { filtro } = this.e;
     // Uma aula aberta pela procura, ou pela fila, traz o semestre dela e sai do Início.
     const cadeira = aula && this.todas().find((c) => c.aulas.includes(aula));
     this.mudar({
-      selecao: pasta, destino, ...(mesma ? {} : { aberta: null, erroDaAberta: null }),
+      selecao: chave, destino, ...(mesma ? {} : { aberta: null, erroDaAberta: null }),
       ...(cadeira ? { semestre: chaveDoSemestre(cadeira.semestre) } : {}),
-      ...(this.e.filtro.tipo === "inicio" ? { filtro: { tipo: "todas" } as Filtro } : {}),
+      // Outra cadeira escolhida deixava a aula aberta fora da lista.
+      ...(filtro.tipo === "inicio" || (filtro.tipo === "cadeira" && cadeira && cadeira.chave !== filtro.chave) ? { filtro: { tipo: "todas" } as Filtro } : {}),
     });
-    if (!mesma) void this.lerAula(pasta);
+    if (!mesma) void this.lerAula(chave);
     void this.lerFila();
   }
 
-  private async lerAula(pasta: string): Promise<void> {
+  private async lerAula(chave: string): Promise<void> {
+    const pasta = this.pastaDe(chave);
+    // Já se abriu outra: pedir esta tirava a vez à dela.
+    if (!pasta || this.e.selecao !== chave) return;
     const vez = ++this.vez.aula;
     try {
       const aberta = await this.api.aula(pasta);
-      if (vez === this.vez.aula && this.e.selecao === pasta) this.mudar({ aberta, erroDaAberta: null });
+      if (vez === this.vez.aula && this.e.selecao === chave) this.mudar({ aberta, erroDaAberta: null });
     } catch (e) {
-      if (vez === this.vez.aula && this.e.selecao === pasta) this.mudar({ aberta: null, erroDaAberta: erroUi(e).mensagem });
+      if (vez === this.vez.aula && this.e.selecao === chave) this.mudar({ aberta: null, erroDaAberta: erroUi(e).mensagem });
     }
   }
 
@@ -266,13 +313,14 @@ export class Loja {
   async marcarRevista(aula: Aula, revista: boolean): Promise<void> {
     const feito = await this.tentar(() => this.api.marcarRevista(aula.pasta, revista));
     if (!feito) return;
+    this.mudancas++;
     const cadeiras = this.e.cadeiras && {
       ...this.e.cadeiras,
-      cadeiras: this.todas().map((c) => ({ ...c, aulas: c.aulas.map((a) => (a.pasta === aula.pasta ? { ...a, revista } : a)) })),
+      cadeiras: this.todas().map((c) => ({ ...c, aulas: c.aulas.map((a) => (a.chave === aula.chave ? { ...a, revista } : a)) })),
     };
     this.mudar({ cadeiras, revista: null });
     if (revista) {
-      this.mudar({ revista: { aula, proxima: proximaPorRever(aula.pasta, this.cadeiras()) ?? null } });
+      this.mudar({ revista: { aula, proxima: proximaPorRever(aula.chave, this.cadeiras()) ?? null } });
       this.contarParaFechar();
     }
   }
@@ -307,9 +355,9 @@ export class Loja {
     });
   }
 
-  async localizarVideo(aula: string): Promise<void> {
+  async localizarVideo(aula: Aula): Promise<void> {
     await this.tentar(async () => {
-      if (await this.api.localizarVideo(aula)) await this.lerAula(aula);
+      if (await this.api.localizarVideo(aula.pasta)) await this.lerAula(aula.chave);
     });
   }
 
@@ -333,29 +381,34 @@ export class Loja {
 
   // MARK: A fila
 
-  /** Um pedido de cada vez: com avisos a chegar depressa, o último faz-se sempre. */
-  async lerFila(): Promise<void> {
-    if (this.filaAPedir) {
-      this.filaOutraVez = true;
-      return;
-    }
-    this.filaAPedir = true;
+  readonly lerFila = umDeCadaVez(async () => {
+    const antes = this.e.fila.jobs;
     try {
-      do {
-        this.filaOutraVez = false;
-        const antes = this.e.fila.jobs;
-        const fila = await this.api.filaEstado(this.e.selecao);
-        this.mudar({ fila });
-        // Um trabalho que deixou de correr mudou a aula: o título, a transcrição, os apontamentos.
-        const parou = fila.jobs.some((j) => j.estado !== "aCorrer" && j.estado !== "emEspera" && antes.some((a) => a.id === j.id && a.estado === "aCorrer"));
-        if (parou) void this.reler();
-        else this.acertarSelecao();
-      } while (this.filaOutraVez);
+      const aberta = this.e.selecao;
+      const fila = await this.api.filaEstado(aberta && this.pastaDe(aberta));
+      this.mudar({ fila });
     } catch {
       // A app está a fechar: fica o que estava.
-    } finally {
-      this.filaAPedir = false;
+      return;
     }
+    // Um trabalho que deixou de correr mudou a aula: o título, a transcrição, os apontamentos.
+    const parou = this.e.fila.jobs.some((j) => j.estado !== "aCorrer" && j.estado !== "emEspera" && antes.some((a) => a.id === j.id && a.estado === "aCorrer"));
+    if (parou) void this.reler();
+    else this.acertarSelecao();
+  });
+
+  /** "Fechar" num trabalho parado. Se ele guarda o que o disco não deixou gravar, pergunta-se: perde-se com ele. */
+  fecharTrabalho(j: Job): void {
+    const fazer = () => void this.tentar(() => this.api.filaRemover(j.id));
+    if (!j.porGuardar) return fazer();
+    this.abrirFolha({
+      tipo: "confirmar",
+      titulo: "Perder o trabalho que falta gravar?",
+      paragrafos: ["O Recap já fez esta parte da aula, mas não a conseguiu gravar no disco. Se fechares o trabalho, perde-se e tem de se fazer outra vez. \"Tentar de novo\" só a volta a gravar."],
+      sim: "Fechar e perder",
+      nao: "Cancelar",
+      aoSim: fazer,
+    });
   }
 
   // MARK: Folhas
@@ -382,11 +435,15 @@ export class Loja {
   }
 
   private perguntarSeFecha(motivo: MotivoFecho): void {
-    if (this.e.folhas.some((f) => f.tipo === "confirmar" && f.aoNao)) return;
+    this.fechoPorConfirmar = true;
+    const aberta = this.e.folhas.find((f) => f.tipo === "confirmar" && f.fecho);
+    // Já lá está: desenhar outra vez chega para o Recap saber que se vê.
+    if (aberta?.tipo === "confirmar" && aberta.fecho === motivo) return this.mudou();
     const responder = (sim: boolean) => () => void this.tentar(() => this.api.fechar(sim));
     const aProcessar = motivo === "aProcessar";
-    this.abrirFolha({
+    const pergunta: Folha = {
       tipo: "confirmar",
+      fecho: motivo,
       titulo: aProcessar ? "Há uma aula a ser processada" : "Há trabalho feito por guardar",
       paragrafos: aProcessar
         ? ["Se fechares o Recap agora, ela fica na fila e continua quando voltares a abrir. O que estiver a meio recomeça."]
@@ -395,7 +452,9 @@ export class Loja {
       nao: "Ficar aqui",
       aoSim: responder(true),
       aoNao: responder(false),
-    });
+    };
+    if (aberta) this.mudar({ folhas: this.e.folhas.map((f) => (f === aberta ? pergunta : f)) });
+    else this.abrirFolha(pergunta);
   }
 
   // MARK: Importar
@@ -421,7 +480,7 @@ export class Loja {
     // A cadeira aberta, senão a última usada, senão a primeira.
     const { filtro } = this.e;
     const nomes = this.cadeiras().map((c) => c.nome);
-    const aberta = filtro.tipo === "cadeira" ? this.cadeiraDe(filtro.pasta)?.nome : this.e.selecao ? this.aulaDe(this.e.selecao)?.cadeira : undefined;
+    const aberta = filtro.tipo === "cadeira" ? this.cadeiraDe(filtro.chave)?.nome : this.e.selecao ? this.aulaDe(this.e.selecao)?.cadeira : undefined;
     const ultima = lembrar.ler("ultimaCadeira") ?? "";
     const cadeira = aberta ?? (this.todas().some((c) => c.nome === ultima) ? ultima : (nomes[0] ?? this.todas()[0]?.nome)) ?? null;
     const proposto = this.tituloPara(cadeira);
@@ -455,34 +514,53 @@ export class Loja {
       lembrar.por("gerarApontamentos", f.gerar ? "sim" : "nao");
       await this.reler();
       // Com outra aula aberta, fica essa: a nova vê-se na fila.
-      if (!this.e.selecao) this.abrirAula(feita.pasta);
+      if (!this.e.selecao) this.abrirAula(feita.chave);
       this.fecharFolha("importar");
     } catch (e) {
-      this.preencher({ aGuardar: false, erro: erroUi(e).mensagem });
+      const { codigo, mensagem } = erroUi(e);
+      // Se a cadeira nova chegou a ficar criada, a folha passa para ela: insistir dizia que já existe.
+      let cadeira = f.cadeira;
+      if (pedido.nova && codigo !== "cadeiraExiste") {
+        await this.reler();
+        cadeira = this.todas().find((c) => c.nome.normalize("NFC") === pedido.cadeira.normalize("NFC"))?.nome ?? null;
+      }
+      this.preencher({ aGuardar: false, cadeira, erro: mensagem });
     }
   }
 
   // MARK: Preparar o Recap
 
-  async lerPreparacao(verificar = false): Promise<void> {
+  readonly lerPreparacao = umDeCadaVez(async () => {
+    const verificar = this.porVerificar;
+    this.porVerificar = false;
     try {
-      const preparacao = await this.api.preparacao(verificar);
-      this.mudar({ preparacao });
+      this.mudar({ preparacao: await this.api.preparacao(verificar) });
     } catch {
       // As definições não se leem: isso já se diz no sítio das aulas.
     }
-  }
+  });
 
   abrirPreparar(): void {
     if (this.e.folhas.some((f) => f.tipo === "preparar")) return;
-    this.abrirFolha({ tipo: "preparar", aVerificar: false });
+    this.abrirFolha({ tipo: "preparar", aVerificar: false, copia: null });
     void this.lerPreparacao();
   }
 
   async verificarClaude(): Promise<void> {
     this.mudarFolha("preparar", { aVerificar: true });
-    await this.lerPreparacao(true);
+    this.porVerificar = true;
+    await this.lerPreparacao();
     this.mudarFolha("preparar", { aVerificar: false });
+  }
+
+  async copiar(texto: string): Promise<void> {
+    let ok = true;
+    try {
+      await navigator.clipboard.writeText(texto);
+    } catch {
+      ok = false;
+    }
+    this.mudarFolha("preparar", { copia: { texto, ok } });
   }
 }
 

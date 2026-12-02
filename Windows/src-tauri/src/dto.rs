@@ -6,7 +6,7 @@
 
 use crate::sistema::Cores;
 use chrono::{DateTime, SecondsFormat, Utc};
-use nucleo::biblioteca::{Aula, Cadeira, Curso, OrganizacaoCurso, Preferencias};
+use nucleo::biblioteca::{chave_do_caminho, Aula, Cadeira, Curso, OrganizacaoCurso, Preferencias};
 use nucleo::fila::{EstadoJob, Etapa, Fase, JobVista};
 use nucleo::pesquisa::Origem;
 use nucleo::titulo;
@@ -79,6 +79,7 @@ pub struct SemestreDto {
 pub struct CadeiraDto {
     pub nome: String,
     pub pasta: String,
+    pub chave: String,
     /// O código da língua em que é dada ("es", "pt"…): a dela ou a do curso.
     pub idioma: String,
     /// O índice da cor escolhida à mão.
@@ -107,6 +108,8 @@ pub struct AulaPorLerDto {
 pub struct AulaDto {
     /// O caminho da pasta: é por ele que se pede o resto.
     pub pasta: String,
+    /// O mesmo, na forma em que se compara (`chave_do_caminho`): é por ela que a interface reconhece a aula.
+    pub chave: String,
     pub cadeira: String,
     pub titulo: String,
     /// O título sem o "Aula N · " à frente.
@@ -136,6 +139,7 @@ impl AulaDto {
         let chave = |x: &Aula| (x.meta.data, x.meta.criada_em);
         AulaDto {
             pasta: texto(&a.pasta),
+            chave: chave_do_caminho(&a.pasta),
             cadeira: a.cadeira.clone(),
             titulo: a.meta.titulo.clone(),
             tema: titulo::separar(&a.meta.titulo).map_or_else(|| a.meta.titulo.clone(), |(_, tema)| tema),
@@ -173,6 +177,7 @@ impl CadeirasDto {
             let idioma = c.meta.idioma.as_deref().and_then(conhecido).unwrap_or_else(|| IdiomaAula::de_codigo(&p.definicoes.idioma_aulas));
             CadeiraDto {
                 pasta: texto(&c.pasta),
+                chave: chave_do_caminho(&c.pasta),
                 idioma: idioma.codigo().to_string(),
                 cor: c.meta.cor.and_then(|n| i32::try_from(n).ok()),
                 semestre: SemestreDto {
@@ -326,6 +331,7 @@ pub struct PedidoAula {
 #[serde(rename_all = "camelCase")]
 pub struct ImportadaDto {
     pub pasta: String,
+    pub chave: String,
     pub cadeira: String,
 }
 
@@ -333,6 +339,7 @@ pub struct ImportadaDto {
 #[serde(rename_all = "camelCase")]
 pub struct ResultadoDto {
     pub pasta: String,
+    pub chave: String,
     pub titulo: String,
     pub cadeira: String,
     /// "titulo", "apontamentos" ou "transcricao".
@@ -368,6 +375,7 @@ pub struct JobDto {
     pub id: String,
     /// A pasta da aula.
     pub pasta: String,
+    pub chave: String,
     /// O curso da aula ("" o da raiz); `null` se já não está na pasta das aulas.
     pub curso: Option<String>,
     pub titulo: String,
@@ -381,6 +389,13 @@ pub struct JobDto {
     pub texto: String,
     pub gerar_apontamentos: bool,
     pub so_apontamentos: bool,
+    /// Há trabalho feito que o disco não deixou gravar: só existe enquanto este trabalho estiver na fila.
+    pub por_guardar: bool,
+}
+
+/// A fila di-lo no erro do trabalho, e só aí.
+pub fn por_guardar(estado: EstadoJob, erro: Option<&str>) -> bool {
+    estado == EstadoJob::Falhou && erro.is_some_and(|e| e.contains("não se perdeu") || e.contains("não se perderam"))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -400,6 +415,8 @@ impl JobDto {
         JobDto {
             id: j.id.to_string(),
             pasta: texto(&j.pasta_aula),
+            chave: chave_do_caminho(&j.pasta_aula),
+            por_guardar: por_guardar(j.estado, j.erro.as_deref()),
             curso,
             titulo: j.titulo,
             estado: match j.estado {

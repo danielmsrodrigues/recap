@@ -37,6 +37,7 @@ export interface Cadeiras {
 export interface Cadeira {
   nome: string;
   pasta: string;
+  chave: string;
   idioma: string;
   cor: number | null;
   semestre: Semestre;
@@ -55,8 +56,10 @@ export interface AulaPorLer {
 }
 
 export interface Aula {
-  /** O caminho da pasta, que é o que a identifica. */
+  /** O caminho da pasta, para os pedidos. */
   pasta: string;
+  /** O mesmo caminho na forma em que se compara: duas chaves iguais são a mesma pasta. Os caminhos nunca se comparam. */
+  chave: string;
   cadeira: string;
   titulo: string;
   tema: string;
@@ -123,11 +126,13 @@ export interface PedidoImportar extends PedidoAula {
 
 export interface Importada {
   pasta: string;
+  chave: string;
   cadeira: string;
 }
 
 export interface Resultado {
   pasta: string;
+  chave: string;
   titulo: string;
   cadeira: string;
   origem: "titulo" | "apontamentos" | "transcricao";
@@ -147,6 +152,8 @@ export type Fase = "pendente" | "emCurso" | "concluida" | "saltada" | "falhou";
 export interface Job {
   id: string;
   pasta: string;
+  /** A da aula (ver `Aula.chave`). */
+  chave: string;
   /** O curso da aula; `null` se já não está na pasta das aulas. */
   curso: string | null;
   titulo: string;
@@ -157,6 +164,8 @@ export interface Job {
   texto: string;
   gerarApontamentos: boolean;
   soApontamentos: boolean;
+  /** Há trabalho feito que o disco não deixou gravar: fechá-lo perde-o. */
+  porGuardar: boolean;
 }
 
 export interface Etapa {

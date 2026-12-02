@@ -24,10 +24,16 @@ export async function montar(raiz: HTMLElement, api: Api, opcoes: { agora?: () =
   let marcado = false;
   let acabou = false;
   let abertaAntes: string | null = null;
+  let coresDe: Arranque | null = null;
   const desenhar = () => {
     marcado = false;
     if (acabou) return;
+    if (loja.e.arranque !== coresDe) destaque((coresDe = loja.e.arranque));
     pintar(raiz, janela(loja));
+    if (loja.fechoPorConfirmar && loja.e.folhas.some((f) => f.tipo === "confirmar" && f.fecho)) {
+      loja.fechoPorConfirmar = false;
+      void loja.tentar(() => api.fechoVisto());
+    }
     // Aberta de um sítio que saiu do ecrã (o Início), a aula fica com o foco na lista: senão o teclado recomeçava do zero.
     const { selecao, folhas } = loja.e;
     const perdido = !document.activeElement || document.activeElement === document.body;
@@ -56,7 +62,6 @@ export async function montar(raiz: HTMLElement, api: Api, opcoes: { agora?: () =
   window.addEventListener("focus", voltou);
   desenhar();
   await loja.arrancar();
-  destaque(loja.e.arranque);
   return {
     loja,
     desmontar() {

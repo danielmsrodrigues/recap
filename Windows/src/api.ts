@@ -51,6 +51,8 @@ export interface Api {
   modeloDescarregar(): Promise<void>;
   modeloCancelar(): Promise<void>;
 
+  /** A pergunta de `fecho-pedido` está à vista: sem isto, o Recap dá a página por parada e fecha ao segundo X. */
+  fechoVisto(): Promise<void>;
   /** A resposta a `fecho-pedido`. */
   fechar(sim: boolean): Promise<void>;
 }
@@ -89,13 +91,17 @@ async function apiTauri(): Promise<Api> {
     preparacao: (verificar) => invoke("preparacao", { verificar }),
     modeloDescarregar: () => invoke("modelo_descarregar"),
     modeloCancelar: () => invoke("modelo_cancelar"),
+    fechoVisto: () => invoke("fecho_visto"),
     fechar: (sim) => invoke("fechar", { sim }),
   };
 }
 
 export async function escolherApi(): Promise<Api> {
   if ("__TAURI_INTERNALS__" in window) return apiTauri();
-  // Só num browser: `?caso=…` escolhe o que se vê (ver `CASOS` em simulado.ts).
-  const { criarSimulado } = await import("./simulado");
-  return criarSimulado(new URLSearchParams(location.search).get("caso") ?? "normal", { vivo: true });
+  // Só a desenvolver: `?caso=…` escolhe o que se vê (ver `CASOS` em simulado.ts). Na app a sério nem vai no pacote.
+  if (import.meta.env.DEV) {
+    const { criarSimulado } = await import("./simulado");
+    return criarSimulado(new URLSearchParams(location.search).get("caso") ?? "normal", { vivo: true });
+  }
+  throw new Error("Esta página só funciona dentro do Recap. Se a vês na app, volta a instalá-la.");
 }

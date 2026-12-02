@@ -57,12 +57,18 @@ export function dialogo(d: Dialogo): No {
   );
 }
 
+/** Quem abriu a folha que acabou de sair: se outra entra no mesmo desenho (o vídeo seguinte), é a ela que se devolve o foco. */
+let herdado: HTMLElement | null = null;
+
 function prenderFoco(el: HTMLElement): () => void {
-  const antes = document.activeElement as HTMLElement | null;
+  const ativo = document.activeElement as HTMLElement | null;
+  const antes = ativo && ativo !== document.body ? ativo : herdado;
   (el.querySelector<HTMLElement>("[data-foco]") ?? el.querySelector<HTMLElement>(FOCAVEIS) ?? el).focus();
   return () => {
+    herdado = antes;
     // Só depois de a janela deixar de estar `inert` é que o foco pega.
     queueMicrotask(() => {
+      herdado = null;
       if (antes?.isConnected && (!document.activeElement || document.activeElement === document.body)) antes.focus();
     });
   };

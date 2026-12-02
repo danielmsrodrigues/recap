@@ -13,10 +13,10 @@ import { cartaoDoTrabalho } from "./fila";
 
 export function vistaDaAula(loja: Loja, aula: Aula): No {
   const { aberta, erroDaAberta } = loja.e;
-  const job = loja.jobDe(aula.pasta);
+  const job = loja.jobDe(aula.chave);
   return h(
     "article",
-    { classe: "detalhe da-aula", chave: aula.pasta, "aria-labelledby": "titulo-da-aula" },
+    { classe: "detalhe da-aula", chave: aula.chave, "aria-labelledby": "titulo-da-aula" },
     cabecalho(loja, aula, aberta, job),
     job && cartaoDoTrabalho(loja, job),
     erroDaAberta && vazio("aviso", "Não foi possível abrir esta aula", h("p", {}, erroDaAberta), botao("Tentar de novo", { ao: () => void loja.atualizar() })),
@@ -28,7 +28,7 @@ export function vistaDaAula(loja: Loja, aula: Aula): No {
 export function vistaSoDoTrabalho(loja: Loja, job: Job): No {
   return h(
     "article",
-    { classe: "detalhe da-aula", chave: job.pasta, "aria-labelledby": "titulo-da-aula" },
+    { classe: "detalhe da-aula", chave: job.chave, "aria-labelledby": "titulo-da-aula" },
     h("header", { classe: "cabecalho" }, h("h1", { id: "titulo-da-aula" }, job.titulo), h("p", { classe: "subtitulo" }, "Esta aula agora não se consegue ler, mas o trabalho dela está na fila.")),
     cartaoDoTrabalho(loja, job),
   );
@@ -74,7 +74,7 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
         { classe: "mensagem atencao video-em-falta" },
         icone("video"),
         h("span", {}, "O vídeo original foi movido ou apagado: ", h("span", { classe: "caminho" }, aberta.video.caminho)),
-        botao("Localizar vídeo…", { ao: () => void loja.localizarVideo(aula.pasta) }),
+        botao("Localizar vídeo…", { ao: () => void loja.localizarVideo(aula) }),
       ),
   );
 }
@@ -105,16 +105,16 @@ function transcricao(loja: Loja, aula: Aula, aberta: AulaAberta, job: Job | unde
   if (aberta.transcricaoPorLer) {
     return vazio("aviso", "A transcrição não se lê", h("p", {}, aberta.transcricaoPorLer), botao("Tentar de novo", { ao: () => void loja.atualizar() }));
   }
-  if (aberta.transcricao) return listaDaTranscricao(loja, aula.pasta, aberta.transcricao);
-  if (job && ativo(job)) return vazio("texto", "Ainda sem transcrição", h("p", {}, "A transcrição aparece aqui quando estiver pronta."));
+  if (aberta.transcricao) return listaDaTranscricao(loja, aula.chave, aberta.transcricao);
+  if (job && ativo(job)) return vazio("onda", "Ainda sem transcrição", h("p", {}, "A transcrição aparece aqui quando estiver pronta."));
   return vazio(
-    "texto", "Ainda sem transcrição", h("p", {}, "Esta aula ainda não foi transcrita."),
+    "onda", "Ainda sem transcrição", h("p", {}, "Esta aula ainda não foi transcrita."),
     aberta.video?.existe && !job && botao("Transcrever", { tipo: "principal", ao: () => void loja.tentar(() => loja.api.transcrever(aula.pasta, true)) }),
   );
 }
 
-function listaDaTranscricao(loja: Loja, pasta: string, t: Transcricao): No {
-  const destino = loja.e.destino?.pasta === pasta ? loja.e.destino.tempo : null;
+function listaDaTranscricao(loja: Loja, chave: string, t: Transcricao): No {
+  const destino = loja.e.destino?.chave === chave ? loja.e.destino.tempo : null;
   // O que está a ser dito nesse momento: o último que já tinha começado.
   const alvo = destino === null ? -1 : t.segmentos.findLastIndex((s) => s.inicio <= destino + 0.01);
   return h(

@@ -25,8 +25,8 @@ export function fila(loja: Loja): Filho {
       h(
         "button",
         {
-          type: "button", classe: "linha trabalho-da-fila", chave: j.id, title: j.titulo, ao: { click: () => loja.abrirAula(j.pasta) },
-          "aria-current": loja.e.selecao === j.pasta ? "true" : undefined,
+          type: "button", classe: "linha trabalho-da-fila", chave: j.id, title: j.titulo, ao: { click: () => loja.abrirAula(j.chave) },
+          "aria-current": loja.e.selecao === j.chave ? "true" : undefined,
         },
         sinal(j), h("span", { classe: "nome" }, j.titulo, h("small", {}, resumo(j))),
       ),
@@ -59,7 +59,7 @@ export function cartaoDoTrabalho(loja: Loja, j: Job): No {
   const { api } = loja;
   const fazer = (f: () => Promise<unknown>) => () => void loja.tentar(f);
   const cancelar = botao("Cancelar", { ao: fazer(() => api.filaCancelar(j.id)) });
-  const fechar = botao("Fechar", { ao: fazer(() => api.filaRemover(j.id)) });
+  const fechar = botao("Fechar", { ao: () => loja.fecharTrabalho(j) });
   const emCurso = j.etapas.find((x) => x.fase === "emCurso");
   const estado: Record<Job["estado"], string> = {
     emEspera: "Em espera na fila", aCorrer: "", pausado: "À espera de que o Claude volte a estar disponível",
@@ -136,6 +136,6 @@ export function faixas(loja: Loja): Filho {
   const curso = e.cursos.find((c) => c.id === e.curso);
   if (curso?.porLer) lista.push(faixa("curso", `O nome e o estado deste curso ainda não se leram (${curso.porLer}).`, botao("Tentar de novo", { ao: () => void loja.atualizar() })));
   const porLer = loja.todas().reduce((n, c) => n + c.aulasPorLer.length, 0);
-  if (porLer && e.filtro.tipo !== "cadeira") lista.push(faixa("aulas", `${contar(porLer, "aula ainda não se consegue", "aulas ainda não se conseguem")} ler. Estão na cadeira delas, ao fundo da lista.`));
+  if (porLer && e.filtro.tipo !== "cadeira") lista.push(faixa("aulas", `${contar(porLer, "aula ainda não se consegue", "aulas ainda não se conseguem")} ler. ${porLer === 1 ? "Está na cadeira dela" : "Estão na cadeira delas"}, ao fundo da lista.`));
   return lista.length > 0 && h("section", { classe: "faixas", "aria-label": "Avisos", role: "status" }, lista);
 }
