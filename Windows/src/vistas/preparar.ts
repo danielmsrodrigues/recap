@@ -1,5 +1,6 @@
-// "Preparar o Recap": o que falta num PC novo, em dois passos. Abre sozinho enquanto faltar alguma coisa; Ctrl+, volta cá.
+// "Preparar o Recap": o que falta num PC novo, em dois passos. Abre sozinho enquanto faltar alguma coisa; nas Definições há um botão para cá.
 
+import { abrirDefinicoes } from "../ajustes";
 import { barraDeProgresso, botao, botaoIcone } from "../componentes/comuns";
 import { dialogo } from "../componentes/dialogo";
 import { icone, soLeitor } from "../componentes/icones";
@@ -20,7 +21,7 @@ export function folhaPreparar(loja: Loja, aVerificar: boolean, parada: boolean):
       ? [h("p", { classe: "nota" }, "Dois passos, só desta vez."), h("ol", { classe: "passos" }, claude(loja, p, aVerificar), modelo(loja, p))]
       : h("p", { classe: "nota", role: "status" }, "A ver o que falta…"),
     pe: [
-      h("p", { classe: "nota" }, "Podes voltar aqui com Ctrl+,"),
+      h("p", { classe: "nota" }, "Podes voltar aqui pelas Definições (Ctrl+,)."),
       botao(p?.completa ? "Começar" : "Mais tarde", { tipo: p?.completa ? "principal" : "normal", ao: fechar, props: { "data-foco": true } }),
     ],
   });
@@ -50,7 +51,13 @@ function comando(loja: Loja, texto: string): No {
 function claude(loja: Loja, { claude: c }: Preparacao, aVerificar: boolean): No {
   const verificar = botao(aVerificar ? "A verificar…" : "Verificar", { ao: () => void loja.verificarClaude(), inativo: aVerificar });
   const erro = c.erro && h("p", { classe: "mensagem mal", role: "alert" }, icone("erro"), h("span", {}, c.erro));
-  if (c.pelaApi) return passo(1, "Claude", c.pronto, h("p", {}, c.pronto ? "Com a tua chave da API da Anthropic." : "Falta a chave da API da Anthropic."), erro, verificar);
+  const porChave = botao("Pôr a chave…", {
+    ao: () => {
+      loja.fecharFolha("preparar");
+      abrirDefinicoes(loja, "claude");
+    },
+  });
+  if (c.pelaApi) return passo(1, "Claude", c.pronto, h("p", {}, c.pronto ? "Com a tua chave da API da Anthropic." : "Falta a chave da API da Anthropic."), erro, !c.pronto && porChave, verificar);
   if (c.pronto) return passo(1, "Claude", true, h("p", {}, "Instalado e com sessão iniciada.", c.versao && ` Versão ${c.versao}.`), verificar);
   if (c.instalado) {
     return passo(

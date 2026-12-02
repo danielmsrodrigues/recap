@@ -69,7 +69,8 @@ export function sigla(nome: string): string {
 }
 
 /** Matizes, em graus, que não se confundem uns com os outros (`Revisao.paleta`). */
-const PALETA = [215, 140, 45, 285, 350, 180, 100, 255];
+export const PALETA = [215, 140, 45, 285, 350, 180, 100, 255];
+export const NOMES_DAS_CORES = ["Azul", "Verde", "Âmbar", "Roxo", "Vermelho", "Turquesa", "Lima", "Anil"];
 
 /** A cor que sai do nome: a mesma em todos os aparelhos. Só interessa o resto por 8, por isso chegam 32 bits. */
 function preferida(nome: string): number {

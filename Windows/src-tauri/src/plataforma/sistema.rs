@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADA
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 
@@ -89,6 +89,29 @@ pub fn mostrar_pasta(pasta: &Path) -> Result<(), String> {
 pub fn abrir_ligacao(url: &str) -> Result<(), String> {
     abrir(w!("open"), url).map_err(|c| format!("o Windows não abriu o browser (código {c})"))
 }
+
+/// Abre um ficheiro com a app dele, ou mostra-o escolhido no Explorador.
+pub fn abrir_ficheiro(ficheiro: &Path, na_pasta: bool) -> Result<(), String> {
+    let caminho = sem_prefixo_longo(&ficheiro.to_string_lossy()).to_string();
+    if !na_pasta {
+        return abrir(w!("open"), &caminho).map_err(|c| if c == SEM_APP { "não há nenhuma app para este tipo de ficheiro".into() } else { format!("o Windows não o abriu (código {c})") });
+    }
+    let caminho = HSTRING::from(caminho);
+    // SAFETY: a lista liberta-se aqui, e o COM inicia-se e termina nesta thread, só se fomos nós a iniciá-lo.
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+        let lista = ILCreateFromPathW(&caminho);
+        let r = if lista.is_null() { Err("o ficheiro já não está lá".to_string()) } else { SHOpenFolderAndSelectItems(lista, None, 0).map_err(|e| e.message()) };
+        ILFree(Some(lista));
+        if com {
+            CoUninitialize();
+        }
+        r
+    }
+}
+
+/// O código do ShellExecute quando nenhuma app abre aquele tipo (SE_ERR_NOASSOC).
+const SEM_APP: isize = 31;
 
 /// O ShellExecute. O erro é o código que ele devolve.
 fn abrir(verbo: PCWSTR, o_que: &str) -> Result<(), isize> {

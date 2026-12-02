@@ -9,7 +9,7 @@ interface Dialogo {
   chave?: string;
   titulo: string;
   aoFechar: () => void;
-  /** O Enter, se não estiver num botão. */
+  /** O Enter, se não estiver num botão nem num texto com linhas. */
   aoConfirmar?: () => void;
   classe?: string;
   /** As folhas por baixo de outra também ficam paradas. */
@@ -19,7 +19,7 @@ interface Dialogo {
   pe: Filho;
 }
 
-const FOCAVEIS = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), [tabindex="0"]';
+const FOCAVEIS = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]:not([disabled])';
 
 export function dialogo(d: Dialogo): No {
   const tecla = (e: KeyboardEvent) => {
@@ -27,7 +27,7 @@ export function dialogo(d: Dialogo): No {
     if (e.key === "Escape") {
       e.preventDefault();
       d.aoFechar();
-    } else if (e.key === "Enter" && d.aoConfirmar && !(e.target as Element).closest("button")) {
+    } else if (e.key === "Enter" && d.aoConfirmar && !(e.target as Element).closest("button, textarea")) {
       e.preventDefault();
       d.aoConfirmar();
     } else if (e.key === "Tab") {

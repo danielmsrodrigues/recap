@@ -1,6 +1,7 @@
 // A coluna do meio: procurar em todas as aulas e, por baixo, as aulas da lista escolhida (ou os resultados).
 
-import { andar, botao, cor, vazio } from "../componentes/comuns";
+import { editarCadeira } from "../ajustes";
+import { andar, botao, botaoIcone, cor, vazio } from "../componentes/comuns";
 import { girador, icone, marca, pilulaPdf, soLeitor } from "../componentes/icones";
 import { contar, dataCurta, tempo } from "../datas";
 import { h, type Filho, type No } from "../dom";
@@ -35,7 +36,7 @@ export function colunaDasAulas(loja: Loja): No {
     h(
       "header",
       {},
-      h("h2", { title: titulo }, titulo),
+      h("div", { classe: "titulo-da-lista" }, h("h2", { title: titulo }, titulo), cadeira && botaoIcone("lapis", "Editar cadeira…", () => void editarCadeira(loja, cadeira))),
       h("p", {}, contar(aulas.length, "aula", "aulas") + (faltam ? ` · ${faltam} por rever` : "")),
       campoDeProcura(loja),
     ),

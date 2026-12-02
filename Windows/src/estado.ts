@@ -1,6 +1,7 @@
 // O estado da janela e o que se pode fazer nela. As vistas só leem `loja.e` e chamam estas funções; cada mudança volta a
 // desenhar a janela (ver `app.ts`).
 
+import type { Exportacao, FolhaCadeira, FolhaDefinicoes } from "./ajustes";
 import { erroUi, type Api } from "./api";
 import { Edicao, type EstadoEdicao } from "./notas/edicao";
 import { Notas, type Formato, type Ligacao, type Procura } from "./notas/ponte";
@@ -53,7 +54,7 @@ export interface FolhaConfirmar {
   fecho?: MotivoFecho;
 }
 
-export type Folha = FolhaImportar | FolhaConfirmar | { tipo: "preparar"; aVerificar: boolean; copia: { texto: string; ok: boolean } | null };
+export type Folha = FolhaImportar | FolhaConfirmar | FolhaDefinicoes | FolhaCadeira | { tipo: "preparar"; aVerificar: boolean; copia: { texto: string; ok: boolean } | null };
 
 export interface Estado {
   /** Já se leram os cursos e as cadeiras uma vez. */
@@ -99,6 +100,8 @@ export interface Estado {
   /** A caixa de escolha aberta e a opção onde se está. */
   escolha: { id: string; ativa: number } | null;
   revista: { aula: Aula; proxima: Aula | null } | null;
+  /** Os apontamentos que se estão a guardar noutro sítio, ou que se acabaram de guardar. */
+  exportacao: Exportacao | null;
   /** O último erro de uma ação (marcar, gerar…). */
   falha: string | null;
 }
@@ -160,7 +163,7 @@ export class Loja {
   e: Estado = {
     pronto: false, erro: null, arranque: null, cursos: [], curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" },
     selecao: null, ...OUTRA_AULA, desenhada: null, edicao: null, formato: SEM_FORMATO, avisosNotas: [], pesquisa: "", resultados: null,
-    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: false, escolha: null, revista: null, falha: null,
+    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: false, escolha: null, revista: null, exportacao: null, falha: null,
   };
   private relogioRevista?: ReturnType<typeof setTimeout>;
   private relogioProcura?: ReturnType<typeof setTimeout>;
@@ -296,6 +299,13 @@ export class Loja {
       this.mudar({ curso: id, cadeiras: null, semestre: null, filtro: { tipo: "inicio" }, selecao: null, ...OUTRA_AULA, pesquisa: "", resultados: null });
       void this.reler();
     });
+  }
+
+  /** A pasta das aulas já é outra: nada do que está à vista é de lá. */
+  async mudouDePasta(): Promise<void> {
+    this.mudancas++;
+    this.mudar({ curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" }, selecao: null, ...OUTRA_AULA, pesquisa: "", resultados: null, revista: null });
+    await Promise.all([this.reler(), this.lerFila()]);
   }
 
   todas(): Cadeira[] {
@@ -773,7 +783,7 @@ export class Loja {
     if (folhas[i].tipo === "importar") this.proximoVideo();
   }
 
-  private mudarFolha<T extends Folha["tipo"]>(tipo: T, m: Partial<Extract<Folha, { tipo: T }>>): void {
+  mudarFolha<T extends Folha["tipo"]>(tipo: T, m: Partial<Extract<Folha, { tipo: T }>>): void {
     this.mudar({ folhas: this.e.folhas.map((f) => (f.tipo === tipo ? ({ ...f, ...m } as Folha) : f)) });
   }
 

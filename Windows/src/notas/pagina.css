@@ -74,3 +74,13 @@ body.editar main:focus-visible { outline: none; }
 @media (forced-colors: active) {
   blockquote, pre, .esquema, #editor-formula { border: 1px solid CanvasText; }
 }
+
+/* O PDF. O `html.impressao` do `notes.css` já põe as cores claras por cima das daqui. O que desliza, ou está numa caixa fechada, não
+   se parte entre páginas: cortava-se. */
+html.impressao { scrollbar-gutter: auto; }
+
+@media print {
+  main { contain: none; }
+  main > table { display: table; width: auto; max-width: 100%; overflow: visible; }
+  pre { overflow: visible; white-space: pre-wrap; }
+}

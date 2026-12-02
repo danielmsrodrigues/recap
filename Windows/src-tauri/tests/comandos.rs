@@ -3,6 +3,10 @@
 
 #[path = "../../nucleo/tests/comum/mod.rs"]
 mod comum;
+#[path = "comandos/ajustes.rs"]
+mod ajustes;
+#[path = "comandos/exportar.rs"]
+mod exportar;
 #[path = "comandos/apontamentos.rs"]
 mod apontamentos;
 #[path = "comandos/esquema.rs"]
@@ -43,6 +47,8 @@ struct SistemaFingido {
     gpu: AtomicBool,
     abertas: Mutex<Vec<PathBuf>>,
     ligacoes: Mutex<Vec<String>>,
+    /// Os ficheiros abertos, e se foi só para os mostrar na pasta.
+    ficheiros: Mutex<Vec<(PathBuf, bool)>>,
     versoes_pedidas: AtomicUsize,
 }
 
@@ -74,6 +80,10 @@ impl Sistema for SistemaFingido {
         self.ligacoes.lock().unwrap().push(url.to_string());
         Ok(())
     }
+    fn abrir_ficheiro(&self, ficheiro: &Path, na_pasta: bool) -> Result<(), String> {
+        self.ficheiros.lock().unwrap().push((ficheiro.to_path_buf(), na_pasta));
+        Ok(())
+    }
 }
 
 type Transferir = Box<dyn Fn(ModeloWhisper, &Path, &dyn Fn(f32), &AtomicBool) -> Result<PathBuf, ErroDescarga> + Send + Sync>;
@@ -83,6 +93,7 @@ struct Banco {
     raiz: PathBuf,
     servicos: Arc<ServicosFingidos>,
     sistema: Arc<SistemaFingido>,
+    cofre: Arc<ajustes::CofreFingido>,
     app: Arc<Aplicacao>,
     avisos: Arc<Mutex<Vec<Aviso>>>,
 }
@@ -105,18 +116,20 @@ fn banco_a_vigiar(transferir: Transferir, vigiar: Armar) -> Banco {
     fs::create_dir_all(&raiz).unwrap();
     let servicos = ServicosFingidos::novos(&raiz);
     let sistema = Arc::new(SistemaFingido::default());
+    let cofre: Arc<ajustes::CofreFingido> = Arc::default();
     let avisos: Arc<Mutex<Vec<Aviso>>> = Arc::default();
     let destes = avisos.clone();
     let app = Aplicacao::nova(Pecas {
         definicoes: Arc::new(DefinicoesGuardadas::nova(pasta.caminho("Recap/definicoes.json"), raiz.clone())),
         sistema: sistema.clone(),
+        credenciais: cofre.clone(),
         servicos: servicos.clone(),
         descargas: Arc::new(Descargas::com(pasta.caminho("modelos"), transferir)),
         fila_json: pasta.caminho("Recap/fila.json"),
         vigiar,
         avisar: Box::new(move |a| destes.lock().unwrap().push(a)),
     });
-    Banco { pasta, raiz, servicos, sistema, app, avisos }
+    Banco { pasta, raiz, servicos, sistema, cofre, app, avisos }
 }
 
 impl Banco {

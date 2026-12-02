@@ -1,7 +1,7 @@
 //! Descarregar o modelo de transcrição, um de cada vez: "Preparar o Recap" e a fila podem querer o mesmo ao mesmo tempo
 //! e escreviam os dois no mesmo ficheiro a meio. Quem chega depois espera pelo primeiro, a ver o progresso dele.
 
-use nucleo::modelos_whisper::{descarregar, esta_descarregado, ja_transferido, ErroDescarga, ModeloWhisper};
+use nucleo::modelos_whisper::{apagar, descarregar, esta_descarregado, ja_transferido, ErroDescarga, ModeloWhisper};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -30,9 +30,9 @@ type Transferir = dyn Fn(ModeloWhisper, &Path, &dyn Fn(f32), &AtomicBool) -> Res
 #[derive(Default)]
 struct Estado {
     em_curso: Option<EmCurso>,
-    erro: Option<String>,
+    erro: Option<(ModeloWhisper, String)>,
     /// O pedido do utilizador, enquanto durar (a correr ou à espera da fila).
-    pedido: Option<Arc<AtomicBool>>,
+    pedido: Option<(ModeloWhisper, Arc<AtomicBool>)>,
 }
 
 pub struct Descargas {
@@ -73,14 +73,30 @@ impl Descargas {
         self.estado().em_curso
     }
 
-    /// Porque é que falhou o último download pedido pelo utilizador.
-    pub fn erro(&self) -> Option<String> {
-        self.estado().erro.clone()
+    /// Porque é que falhou o último download pedido pelo utilizador, se foi o deste modelo.
+    pub fn erro(&self, modelo: ModeloWhisper) -> Option<String> {
+        self.estado().erro.as_ref().filter(|(m, _)| *m == modelo).map(|(_, e)| e.clone())
     }
 
-    /// Há um pedido do utilizador por acabar.
-    pub fn pedido(&self) -> bool {
-        self.estado().pedido.is_some()
+    /// Há um pedido do utilizador por acabar, deste modelo.
+    pub fn pedido(&self, modelo: ModeloWhisper) -> bool {
+        self.estado().pedido.as_ref().is_some_and(|(m, _)| *m == modelo)
+    }
+
+    /// Apaga o modelo do disco. Falha se se está a descarregar algum.
+    pub fn apagar(&self, modelo: ModeloWhisper) -> Result<(), String> {
+        let _a_vez = match self.a_vez.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(g)) => g.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err("há um modelo a ser descarregado".into()),
+        };
+        apagar(modelo, &self.pasta).map_err(|e| e.to_string())?;
+        self.estado().erro = None;
+        Ok(())
+    }
+
+    pub fn pasta(&self) -> &Path {
+        &self.pasta
     }
 
     pub fn esta_descarregado(&self, modelo: ModeloWhisper) -> bool {
@@ -155,7 +171,7 @@ impl Descargas {
             if e.pedido.is_some() {
                 return;
             }
-            e.pedido = Some(cancelado.clone());
+            e.pedido = Some((modelo, cancelado.clone()));
             e.erro = None;
         }
         self.mudou();
@@ -165,7 +181,7 @@ impl Descargas {
             {
                 let mut e = eu.estado();
                 e.pedido = None;
-                e.erro = r.err().filter(|e| *e != ErroDescarga::Cancelado).map(|e| e.to_string());
+                e.erro = r.err().filter(|e| *e != ErroDescarga::Cancelado).map(|e| (modelo, e.to_string()));
             }
             if feito {
                 ao_acabar(modelo);
@@ -179,13 +195,13 @@ impl Descargas {
         if let Err(e) = criada {
             let mut estado = self.estado();
             estado.pedido = None;
-            estado.erro = Some(format!("Não foi possível começar a transferência: {e}"));
+            estado.erro = Some((modelo, format!("Não foi possível começar a transferência: {e}")));
         }
     }
 
     /// Para o pedido do utilizador; o que já veio fica guardado e retoma-se. O da fila cancela-se na fila.
     pub fn cancelar(&self) {
-        if let Some(c) = &self.estado().pedido {
+        if let Some((_, c)) = &self.estado().pedido {
             c.store(true, SeqCst);
         }
     }

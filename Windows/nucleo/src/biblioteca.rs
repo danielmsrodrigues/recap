@@ -6,7 +6,7 @@
 //! à vista (`aulas_por_ler`, `meta_por_ler`, `Preferencias::por_ler`) e quem escreve recusa.
 
 use crate::disco::{
-    caminho_fs, criar_pasta_livre, criar_pastas, e_ficheiro, existe, filha_equivalente, gravar, ler, listar, nome_de_pasta, nome_pasta_aula,
+    caminho_fs, criar_pasta_livre, criar_pastas, e_ficheiro, existe, filha_equivalente, gravar, insistir, ler, listar, nome_de_pasta, nome_pasta_aula,
     remover_pasta_vazia, Documento, Entrada, ErroDisco,
 };
 use crate::modelos::{AulaMeta, CadeiraMeta, CursoMeta, DefinicoesPartilhadas, Extra, Semestre, VideoRef};
@@ -398,6 +398,15 @@ impl Biblioteca {
         }
     }
 
+    /// Muda as preferências do curso e grava-as, com os campos que não conhecemos, só se algo ficou diferente. Devolve o ficheiro,
+    /// se se gravou. Se existe e não se lê, falha sem lhe tocar.
+    pub fn alterar_preferencias(&self, curso: &str, alterar: impl FnOnce(&mut DefinicoesPartilhadas)) -> Result<Option<PathBuf>, ErroDisco> {
+        let pasta = self.pasta_do_curso_para_escrever(curso)?.join(PASTA_SISTEMA);
+        let ficheiro = pasta.join(DEFINICOES_JSON);
+        let mudou = alterar_json(&ficheiro, DefinicoesPartilhadas::por_defeito, alterar, || criar_pastas(&pasta))?;
+        Ok(mudou.then_some(ficheiro))
+    }
+
     // MARK: Alterações
 
     /// A pasta da cadeira, criada (com o seu `cadeira.json`) se ainda não existir. Uma que já exista, escrita
@@ -474,6 +483,33 @@ pub fn alterar_aula(aula: &Path, alterar: impl FnOnce(&mut AulaMeta)) -> Result<
         return Ok(());
     }
     gravar(&ficheiro, &depois)
+}
+
+/// Muda o `cadeira.json` e grava-o, se algo ficou diferente, sem perder os campos que não conhecemos. Sem ficheiro (uma pasta feita
+/// à mão), cria-o; se existe e não se lê, falha sem lhe tocar.
+pub fn alterar_cadeira(cadeira: &Path, alterar: impl FnOnce(&mut CadeiraMeta)) -> Result<(), ErroDisco> {
+    alterar_json(&cadeira.join(CADEIRA_JSON), CadeiraMeta::default, alterar, || Ok(())).map(drop)
+}
+
+/// `true` se gravou. `antes_de_gravar` só corre se houver o que gravar.
+fn alterar_json<T: serde::de::DeserializeOwned + serde::Serialize + Clone + PartialEq>(
+    ficheiro: &Path,
+    sem_ficheiro: impl FnOnce() -> T,
+    alterar: impl FnOnce(&mut T),
+    antes_de_gravar: impl FnOnce() -> Result<(), ErroDisco>,
+) -> Result<bool, ErroDisco> {
+    let _trinco = trinco_das_aulas();
+    let antes = match insistir(|| ler::<T>(ficheiro)) {
+        Err(ErroDisco::NaoExiste) => Documento::novo(sem_ficheiro()),
+        lido => lido?,
+    };
+    let mut depois = antes.clone();
+    alterar(&mut depois.valor);
+    if depois == antes {
+        return Ok(false);
+    }
+    antes_de_gravar()?;
+    gravar(ficheiro, &depois).map(|_| true)
 }
 
 fn curso_de(id: String, pasta: PathBuf, na_raiz: bool) -> Curso {

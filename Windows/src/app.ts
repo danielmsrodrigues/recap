@@ -1,5 +1,6 @@
 // A janela: junta as três colunas, as folhas por cima, os atalhos e os avisos, e volta a desenhar quando o estado muda.
 
+import { abrirDefinicoes } from "./ajustes";
 import type { Api } from "./api";
 import { botao, botaoIcone, vazio } from "./componentes/comuns";
 import { dialogo } from "./componentes/dialogo";
@@ -10,7 +11,10 @@ import type { Arranque } from "./tipos";
 import { avisosDasNotas, paginaDasNotas } from "./vistas/apontamentos";
 import { vistaDaAula, vistaSoDoTrabalho } from "./vistas/aula";
 import { colunaDasAulas } from "./vistas/aulas";
+import { folhaCadeira } from "./vistas/cadeira";
 import { barraLateral } from "./vistas/cadeiras";
+import { folhaDefinicoes } from "./vistas/definicoes";
+import { avisoDeExportar } from "./vistas/exportar";
 import { faixas } from "./vistas/fila";
 import { folhaImportar } from "./vistas/importar";
 import { inicio } from "./vistas/inicio";
@@ -108,7 +112,7 @@ function atalhos(loja: Loja, e: KeyboardEvent): void {
   let fazer: (() => void) | null = null;
   if (tecla === "f5" || (ctrl && tecla === "r")) fazer = () => void loja.atualizar();
   else if (ctrl && tecla === "o") fazer = () => livre && void loja.escolherVideos();
-  else if (ctrl && tecla === ",") fazer = () => livre && loja.abrirPreparar();
+  else if (ctrl && tecla === ",") fazer = () => livre && abrirDefinicoes(loja);
   else if (comCtrl && tecla === "f") {
     // Com uns apontamentos abertos, procura-se neles; com Shift, ou sem eles, em todas as aulas.
     const neles = !e.shiftKey && loja.podeProcurarNasNotas();
@@ -160,7 +164,7 @@ function detalhe(loja: Loja): Filho {
     return h(
       "div",
       { classe: "detalhe", chave: "sem-pasta" },
-      h("div", { role: "alert" }, vazio("pasta", "A pasta das aulas não está acessível", h("p", {}, e.erro!.mensagem), botao("Tentar de novo", { tipo: "principal", ao: () => void loja.atualizar() }))),
+      h("div", { role: "alert" }, vazio("pasta", "A pasta das aulas não está acessível", h("p", {}, e.erro!.mensagem), h("div", { classe: "acoes" }, botao("Tentar de novo", { tipo: "principal", ao: () => void loja.atualizar() }), botao("Escolher outra pasta…", { ao: () => abrirDefinicoes(loja) })))),
     );
   }
   if (e.erro) {
@@ -180,6 +184,8 @@ function detalhe(loja: Loja): Filho {
 function folha(loja: Loja, f: Folha, i: number, parada: boolean): No {
   if (f.tipo === "importar") return folhaImportar(loja, f, parada);
   if (f.tipo === "preparar") return folhaPreparar(loja, f.aVerificar, parada);
+  if (f.tipo === "definicoes") return folhaDefinicoes(loja, f, parada);
+  if (f.tipo === "cadeira") return folhaCadeira(loja, f, parada);
   const responder = (depois?: () => void) => () => {
     loja.fecharFolha("confirmar");
     depois?.();
@@ -200,6 +206,7 @@ function avisos(loja: Loja): No {
   return h(
     "div",
     { classe: "avisos-em-baixo", chave: "avisos" },
+    avisoDeExportar(loja),
     falha && h("div", { classe: "aviso-em-baixo mal", role: "alert", chave: "falha" }, icone("erro"), h("p", {}, falha), botaoIcone("fechar", "Fechar o aviso", () => loja.mudar({ falha: null }))),
     revista &&
       h(

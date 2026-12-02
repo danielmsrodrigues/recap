@@ -719,10 +719,15 @@ describe("preparar o Recap", () => {
     expect(texto(todos(".passo", folha()!)[1])).toContain("Descarregado.");
   });
 
-  it("com_tudo_pronto_nao_abre_e_ctrl_virgula_volta_a_ele", async () => {
+  it("com_tudo_pronto_nao_abre_e_volta_se_a_ele_pelas_definicoes", async () => {
     await abrir();
     expect(folha()).toBeNull();
     await tecla(",", document.body, { ctrlKey: true });
+    await carregar("Preparar o Recap…", folha()!);
+    await calma();
+    expect(todos('[role="dialog"]').length).toBe(2);
+    app.loja.fecharFolha("definicoes");
+    await calma();
     expect(tituloDaFolha()).toBe("Preparar o Recap");
     await carregar("Começar");
     expect(folha()).toBeNull();

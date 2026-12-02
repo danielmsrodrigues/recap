@@ -7,12 +7,15 @@
 //!   em `terminar`; ninguém guarda outra referência a ela. O que ela avisa passa por uma thread à parte: na dela não se
 //!   pode esperar por esse trinco.
 
+mod ajustes;
+mod exportar;
+
 use crate::apontamentos;
 use crate::definicoes::DefinicoesGuardadas;
 use crate::descargas::{Descargas, Quem};
 use crate::dto::*;
 use crate::esquema::AulasMostradas;
-use crate::servicos::EscolhaDeModelo;
+use crate::servicos::{Credenciais, EscolhaDeModelo};
 use crate::sistema::Sistema;
 use crate::vigia::{dentro_de, Armar, Proprias, Vigia};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
@@ -59,6 +62,7 @@ pub enum Fecho {
 pub struct Pecas {
     pub definicoes: Arc<DefinicoesGuardadas>,
     pub sistema: Arc<dyn Sistema>,
+    pub credenciais: Arc<dyn Credenciais>,
     pub servicos: Arc<dyn Servicos>,
     pub descargas: Arc<Descargas>,
     pub fila_json: PathBuf,
@@ -85,6 +89,9 @@ pub struct Aplicacao {
     fecho_por_ver: Mutex<Option<Instant>>,
     verificado: Mutex<Option<Verificado>>,
     mostradas: AulasMostradas,
+    credenciais: Arc<dyn Credenciais>,
+    ajustes: ajustes::Ajustes,
+    exportacoes: exportar::Exportacoes,
     /// A página está a editar uns apontamentos, e só ela sabe o que falta gravar.
     a_editar: AtomicBool,
 }
@@ -147,6 +154,9 @@ impl Aplicacao {
                 fecho_por_ver: Mutex::default(),
                 verificado: Mutex::default(),
                 mostradas: AulasMostradas::default(),
+                credenciais: p.credenciais,
+                ajustes: ajustes::Ajustes::default(),
+                exportacoes: exportar::Exportacoes::default(),
                 a_editar: AtomicBool::new(false),
             }
         })
@@ -324,7 +334,7 @@ impl Aplicacao {
 
     /// A pasta de uma das últimas aulas pedidas, se este é o `id` dela no endereço das imagens.
     pub fn pasta_mostrada(&self, id: &str) -> Option<PathBuf> {
-        self.mostradas.pasta(id)
+        self.mostradas.pasta(id).or_else(|| self.exportacoes.pasta(id))
     }
 
     /// O que se está a editar. Ver `apontamentos.rs`.
@@ -431,7 +441,7 @@ impl Aplicacao {
         let idioma = idioma_da_cadeira(p.nova, p.idioma.as_deref())?;
         self.confirmar_video(video)?;
         let (cadeira, pasta) = self.criar(b, &p.curso, &p.cadeira, idioma, &titulo, data, Some(video))?;
-        self.com_fila(|f| f.juntar(Job::novo(pasta.clone(), &titulo, Some(video.to_path_buf()), p.gerar)))?;
+        self.juntar(b, Job::novo(pasta.clone(), &titulo, Some(video.to_path_buf()), p.gerar))?;
         Ok(ImportadaDto { pasta: texto(&pasta), chave: chave_do_caminho(&pasta), cadeira })
     }
 
@@ -507,7 +517,7 @@ impl Aplicacao {
             return Err(ErroUi::novo("guiaDoMac", m.mensagem().unwrap_or_default()));
         }
         let titulo = self.ler_aula(&p)?.titulo;
-        self.com_fila(|f| f.juntar(Job::so_apontamentos(p, &titulo))).map(|_| ())
+        self.juntar(&b, Job::so_apontamentos(p, &titulo))
     }
 
     /// Uma aula com vídeo e sem transcrição volta à fila.
@@ -515,7 +525,7 @@ impl Aplicacao {
         let b = self.biblioteca()?;
         let p = self.validar_aula(&b, aula)?;
         let titulo = self.ler_aula(&p)?.titulo;
-        self.com_fila(|f| f.juntar(Job::novo(p, &titulo, None, gerar))).map(|_| ())
+        self.juntar(&b, Job::novo(p, &titulo, None, gerar))
     }
 
     /// O vídeo da aula mudou de sítio, ou é outro. Se ela estava na fila por acabar, recomeça.
@@ -530,6 +540,7 @@ impl Aplicacao {
         alterar_aula(&p, |m| m.video = Some(VideoRef { caminho, bookmark: None, extra: Extra::new() }))
             .map_err(|e| do_disco("Não foi possível guardar o novo caminho do vídeo", e))?;
         self.proprias.registar(&p.join(AULA_JSON));
+        let _parada = self.ajustes.sem_trocar();
         self.com_fila(|f| {
             let parado = |e| matches!(e, EstadoJob::Falhou);
             if let Some(j) = f.estado().into_iter().find(|j| mesmo_caminho(&j.pasta_aula, &p) && parado(j.estado)) {
@@ -569,6 +580,7 @@ impl Aplicacao {
         self.com_job(id, |f, id| f.cancelar(id))
     }
     pub fn fila_repetir(&self, id: &str) -> R<()> {
+        let _parada = self.ajustes.sem_trocar();
         self.com_job(id, |f, id| f.repetir(id))
     }
     pub fn fila_remover(&self, id: &str) -> R<()> {
@@ -614,10 +626,10 @@ impl Aplicacao {
             nome: modelo.nome().to_string(),
             bytes: modelo.bytes() as f64,
             descarregado,
-            progresso: em_curso.map(|c| f64::from(c.progresso)).or(self.descargas.pedido().then_some(0.0)),
+            progresso: em_curso.map(|c| f64::from(c.progresso)).or(self.descargas.pedido(modelo).then_some(0.0)),
             ja_transferidos: self.descargas.ja_transferido(modelo) as f64,
             pela_fila: em_curso.is_some_and(|c| c.quem == Quem::Fila),
-            erro: self.descargas.erro(),
+            erro: self.descargas.erro(modelo),
             sugerido: escolhido.is_none(),
         };
         Ok(PreparacaoDto { completa: claude.pronto && descarregado, claude, modelo })

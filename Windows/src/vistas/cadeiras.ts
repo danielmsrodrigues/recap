@@ -1,5 +1,6 @@
 // A barra da esquerda: as listas, as cadeiras do semestre com a cor delas, e a fila. Em baixo, o semestre e importar.
 
+import { abrirDefinicoes } from "../ajustes";
 import { andar, botao, botaoIcone, quadrado } from "../componentes/comuns";
 import { escolha } from "../componentes/escolha";
 import { icone, marca, soLeitor, type NomeIcone } from "../componentes/icones";
@@ -90,7 +91,7 @@ export function barraLateral(loja: Loja): No {
         "div",
         { classe: "acoes" },
         botao("Importar vídeo", { tipo: "principal", icone: "mais", inativo: loja.semPasta(), ao: () => void loja.escolherVideos(), props: { title: "Importar vídeo (Ctrl+O)" } }),
-        botaoIcone("ajustes", "Preparar o Recap (Ctrl+,)", () => loja.abrirPreparar()),
+        botaoIcone("ajustes", "Definições (Ctrl+,)", () => abrirDefinicoes(loja)),
       ),
     ),
   );

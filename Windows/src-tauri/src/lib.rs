@@ -1,10 +1,13 @@
 pub mod aplicacao;
 mod apontamentos;
 mod comandos;
+mod comandos_ajustes;
 pub mod definicoes;
 pub mod descargas;
 pub mod dto;
+pub mod dto_ajustes;
 pub mod esquema;
+pub mod exportar;
 pub mod plataforma;
 pub mod servicos;
 pub mod sistema;
@@ -13,7 +16,7 @@ pub mod vigia;
 use aplicacao::{Aplicacao, Aviso, Fecho, Pecas, EXTENSOES};
 use definicoes::DefinicoesGuardadas;
 use descargas::Descargas;
-use servicos::{SemCredenciais, ServicosDaApp};
+use servicos::{Credenciais, ServicosDaApp};
 use sistema::{Sistema, SistemaReal};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,6 +43,17 @@ fn pastas(_: &AppHandle) -> tauri::Result<Pastas> {
     Ok(Pastas { definicoes: base.join("definicoes"), locais: base.join("local"), aulas: base.join("Aulas") })
 }
 
+#[cfg(windows)]
+fn credenciais() -> Arc<dyn Credenciais> {
+    Arc::new(plataforma::credenciais::GestorDeCredenciais::default())
+}
+
+/// Nunca o Porta-chaves deste Mac.
+#[cfg(not(windows))]
+fn credenciais() -> Arc<dyn Credenciais> {
+    Arc::new(servicos::SemCredenciais)
+}
+
 fn criar_aplicacao(app: &AppHandle) -> tauri::Result<Arc<Aplicacao>> {
     let pastas = pastas(app)?;
     // Os motores do Whisper instalam-se ao lado da app.
@@ -47,11 +61,13 @@ fn criar_aplicacao(app: &AppHandle) -> tauri::Result<Arc<Aplicacao>> {
     let definicoes = Arc::new(DefinicoesGuardadas::nova(pastas.definicoes.join("definicoes.json"), pastas.aulas));
     let descargas = Arc::new(Descargas::nova(pastas.locais.join("modelos")));
     let sistema: Arc<dyn Sistema> = Arc::new(SistemaReal);
-    let servicos = Arc::new(ServicosDaApp::novos(definicoes.clone(), descargas.clone(), sistema.clone(), Arc::new(SemCredenciais), pasta_bin));
+    let credenciais = credenciais();
+    let servicos = Arc::new(ServicosDaApp::novos(definicoes.clone(), descargas.clone(), sistema.clone(), credenciais.clone(), pasta_bin));
     let janela = app.clone();
     Ok(Aplicacao::nova(Pecas {
         definicoes,
         sistema,
+        credenciais,
         servicos,
         descargas,
         fila_json: pastas.locais.join("fila.json"),
@@ -100,7 +116,7 @@ fn mostrar_janela(app: &AppHandle) {
 /// A janela nunca sai da app: um endereço que lá caia (um link largado, por exemplo) não abre. No Windows isto só vê a janela;
 /// a iframe dos apontamentos está presa pela `frame-src` da CSP e pelo `sandbox` dela.
 fn so_a_app() -> TauriPlugin<Wry> {
-    tauri::plugin::Builder::new("so-a-app").on_navigation(|_, url| pode_navegar(url)).build()
+    tauri::plugin::Builder::new("so-a-app").on_navigation(|w, url| if exportar::e_do_pdf(w.label()) { *url == exportar::endereco() } else { pode_navegar(url) }).build()
 }
 
 fn pode_navegar(url: &Url) -> bool {
@@ -121,6 +137,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|janela, evento| match evento {
+            _ if exportar::e_do_pdf(janela.label()) => {}
+            // Com um PDF a meio há outra janela, escondida: sem isto o Recap ficava aberto por causa dela.
+            WindowEvent::Destroyed => janela.app_handle().exit(0),
             WindowEvent::CloseRequested { api, .. } => {
                 let Some(a) = janela.try_state::<Arc<Aplicacao>>() else { return };
                 if let Fecho::Perguntar(motivo) = a.pedido_de_fecho() {
@@ -160,6 +179,22 @@ pub fn run() {
             comandos::modelo_cancelar,
             comandos::fecho_visto,
             comandos::fechar,
+            comandos_ajustes::definicoes,
+            comandos_ajustes::mudar_definicoes,
+            comandos_ajustes::guardar_chave,
+            comandos_ajustes::apagar_chave,
+            comandos_ajustes::modelo_descarregar_este,
+            comandos_ajustes::modelo_apagar,
+            comandos_ajustes::escolher_pasta,
+            comandos_ajustes::mudar_pasta,
+            comandos_ajustes::preferencias,
+            comandos_ajustes::mudar_preferencias,
+            comandos_ajustes::cadeira_editavel,
+            comandos_ajustes::guardar_cadeira,
+            comandos_ajustes::escolher_destino,
+            comandos_ajustes::exportar_markdown,
+            comandos_ajustes::exportar_pdf,
+            comandos_ajustes::abrir_exportado,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao arrancar o Recap")

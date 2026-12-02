@@ -3,6 +3,7 @@
 
 import type { Api, Eventos } from "./api";
 import type { Loja } from "./estado";
+import { ajustesSimulados, CASOS_DOS_AJUSTES, type AjustesSimulados } from "./simulado-ajustes";
 import { DERIVADAS, HTML_MAU, HTML_NO_TEXTO, SERIES, simples } from "./simulado-notas";
 import type {
   Arranque, Aula, AulaAberta, Cadeira, Caminho, Chave, Curso, ErroUi, Etapa, Guardados, Job, PedidoAula, PedidoGuardar, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
@@ -42,9 +43,16 @@ export const CASOS = [
   { id: "erro", nome: "A pasta das aulas não se lê" },
   { id: "sem-pasta", nome: "A pasta das aulas não está acessível (um disco que saiu)" },
   { id: "fecho", nome: "A pergunta ao fechar com uma aula a meio" },
+  { id: "definicoes", nome: "As definições" },
+  { id: "definicoes-chave", nome: "As definições, com uma chave da API guardada" },
+  { id: "pasta-recusada", nome: "As definições com uma aula a processar: não se muda de pasta" },
+  { id: "preferencias-por-ler", nome: "As definições, com as do curso por ler" },
+  { id: "editar-cadeira", nome: "Editar uma cadeira: cor, língua e glossário" },
+  { id: "a-exportar", nome: "Um PDF a ser criado" },
+  { id: "exportar-falhou", nome: "Um PDF que falhou: \"Tentar de novo\" já resulta" },
 ] as const;
 
-export interface Simulado extends Api {
+export interface Simulado extends Api, AjustesSimulados {
   /** O que a interface pediu, por ordem. */
   chamadas: { nome: string; pedido?: unknown }[];
   /** O próximo pedido deste comando falha assim. */
@@ -290,12 +298,16 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       jobs = [job(ml.aulas[0], "aCorrer", { curso: "Mestrado", etapas: etapas(feitas[0], { fase: "emCurso", progresso: 0.2 }, {}) })];
       break;
     }
+    case "preferencias-por-ler":
+      preferenciasPorLer = "o ficheiro está em uso";
+      break;
     case "por-ler":
       daRaiz().push(fisica(), cadeira("Química", [], { porLer: "não se consegue ler o ficheiro: o acesso foi negado" }));
       jobs = [job({ pasta: emCaminho(RAIZ, "Física", "2026-11-20_Aula 3"), titulo: "Aula 3" }, "falhou", { erro: "Não foi possível ler esta aula: não se consegue ler o ficheiro: o acesso foi negado.", etapas: etapas({ fase: "falhou" }, {}, {}) })];
       preferenciasPorLer = "não se consegue ler o ficheiro: está em uso";
       break;
     case "a-transcrever":
+    case "pasta-recusada":
     case "fecho": {
       const a = encontrar("Aula 5");
       jobs = [
@@ -419,6 +431,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     mudar(j.id, { estado: "concluido", avisos, texto: "", etapas: j.etapas.map((x) => (x.fase === "saltada" ? x : { ...x, fase: "concluida", progresso: 1 })) });
   };
   const avancar = () => {
+    ajustes.avancar();
     const m = preparacao.modelo;
     if (m.progresso !== null) {
       m.progresso = Math.min(1, m.progresso + 0.1);
@@ -524,8 +537,19 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     return a;
   };
   const segmentos = transcrever();
+  const ajustes = ajustesSimulados({
+    caso, raiz: RAIZ, pedido, preparacao, jobs: () => jobs, cadeiras: daRaiz, outras: () => [fisica()], aula: existe, porLer: () => preferenciasPorLer,
+    trocarCadeiras: (c) => {
+      semPasta = false;
+      jobs = [];
+      porCurso.set("", c);
+    },
+    mudouModelo: () => emitir("modelo", null),
+  });
 
   return {
+    ...ajustes.api,
+    ...ajustes.controlo,
     chamadas,
     falhar: (comando, erro) => void falhas.set(comando, erro),
     falharSempre: (comando, erro) => void falhasDeSempre.set(comando, erro),
@@ -570,6 +594,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       emitir("fila", null);
     },
     async demonstrar(loja) {
+      if (CASOS_DOS_AJUSTES.includes(caso)) return ajustes.demonstrar(loja, encontrar("Derivadas"));
       const comAula = ["apontamentos", "editar", "mudou-por-fora", "conflito", "nao-grava", "a-escrever", "html-mau", "html-no-texto", "por-registar"];
       if (!comAula.includes(caso)) return;
       const a = encontrar("Derivadas");
@@ -602,7 +627,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         if (estragada) throw { codigo: "disco", mensagem: "Não foi possível ler a pasta das aulas: não se consegue ler o ficheiro: o acesso foi negado." };
         return cursos;
       }),
-    cadeiras: (curso) => pedido("cadeiras", curso, () => ({ curso, cadeiras: porCurso.get(curso) ?? [], organizacao: "anoESemestre", periodo: "semestre", preferenciasPorLer })),
+    cadeiras: (curso) => pedido("cadeiras", curso, () => ({ curso, cadeiras: porCurso.get(curso) ?? [], ...ajustes.organizacao(), preferenciasPorLer })),
     atualizar: () => pedido("atualizar", undefined, () => undefined),
     aula: (pasta) =>
       pedido("aula", pasta, (): AulaAberta => {
@@ -702,6 +727,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     modeloCancelar: () =>
       pedido("modeloCancelar", undefined, () => {
         preparacao.modelo.progresso = null;
+        ajustes.cancelar();
         emitir("modelo", null);
       }),
     fechoVisto: () => pedido("fechoVisto", undefined, () => undefined),

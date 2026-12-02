@@ -155,6 +155,14 @@ impl AulaDto {
     }
 }
 
+pub fn nome_da_organizacao(p: &Preferencias) -> &'static str {
+    match p.organizacao() {
+        OrganizacaoCurso::AnoESemestre => "anoESemestre",
+        OrganizacaoCurso::Ano => "ano",
+        OrganizacaoCurso::Nenhuma => "nenhuma",
+    }
+}
+
 /// "2.º ano · 1.º semestre" (`Semestre.nome` do Mac).
 fn nome_do_semestre(ano: i64, numero: i64, periodo: &str) -> String {
     match (ano, numero) {
@@ -204,12 +212,7 @@ impl CadeirasDto {
         CadeirasDto {
             curso: curso.to_string(),
             cadeiras: cadeiras.into_iter().map(de).collect(),
-            organizacao: match p.organizacao() {
-                OrganizacaoCurso::AnoESemestre => "anoESemestre",
-                OrganizacaoCurso::Ano => "ano",
-                OrganizacaoCurso::Nenhuma => "nenhuma",
-            }
-            .to_string(),
+            organizacao: nome_da_organizacao(p).to_string(),
             periodo: periodo.to_string(),
             preferencias_por_ler: p.por_ler.as_ref().map(|e| e.to_string()),
         }
