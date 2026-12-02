@@ -60,6 +60,9 @@ fn aula_aberta() -> AulaAbertaDto {
             segmentos: vec![SegmentoDto { inicio: 0.0, fim: 12.34, texto: "a".into(), aluno: false }],
         }),
         transcricao_por_ler: None,
+        apontamentos: None,
+        apontamentos_por_ler: None,
+        imagens: "".into(),
         gerar: GerarDto { pode: true, aviso: None },
         ultima_geracao: None,
         gerada_em: None,
@@ -107,4 +110,41 @@ fn os_numeros_passam_inteiros_pela_ponte() {
     assert!(e.contains(r#""progresso":0.375"#) && e.contains(r#""progresso":1.0"#) && e.contains(r#""progresso":null"#), "{e}");
     let a = pedir("aula_aberta", "{}");
     assert!(a.contains(r#""fim":12.34"#) && a.contains(r#""duracao":5400.0"#) && !a.contains("$serde_json"), "{a}");
+}
+
+/// No Windows, o script que dá os comandos do Tauri entra em todas as páginas, também na iframe dos apontamentos, com a chave.
+/// O que a para é a origem: o Tauri só aceita comandos de uma página que tome por sua, ou com uma `capability` que a nomeie
+/// (não há nenhuma). Toma por sua a de qualquer esquema que a app registe, em `<esquema>.localhost`; a dos apontamentos está
+/// num nome com mais uma parte, e por isso é de fora.
+#[test]
+fn a_pagina_dos_apontamentos_nao_chega_aos_comandos() {
+    let nada = |_: tauri::UriSchemeContext<'_, tauri::test::MockRuntime>, _| tauri::http::Response::new(Vec::new());
+    let app = mock_builder()
+        .register_uri_scheme_protocol(recap_lib::esquema::NOTAS, nada)
+        .register_uri_scheme_protocol(recap_lib::esquema::AULA, nada)
+        .invoke_handler(tauri::generate_handler![estado])
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let janela = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let pedir = |cmd: &str, origem: &str| {
+        let pedido = InvokeRequest {
+            cmd: cmd.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: origem.parse().unwrap(),
+            body: InvokeBody::default(),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        };
+        get_ipc_response(&janela, pedido).is_ok()
+    };
+    assert!(pedir("estado", if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }));
+    for cmd in ["estado", "plugin:event|listen"] {
+        // Pelo `fetch` vem a origem; pelo `postMessage`, o endereço todo.
+        assert!(!pedir(cmd, recap_lib::esquema::ORIGEM_DAS_NOTAS), "{cmd}");
+        assert!(!pedir(cmd, &format!("{}/notas.html", recap_lib::esquema::ORIGEM_DAS_NOTAS)), "{cmd}");
+    }
+    // Isto é o que obriga ao nome: se deixar de ser assim, o nome pode voltar a ser o simples.
+    #[cfg(windows)]
+    assert!(pedir("estado", "http://recap-notas.localhost"));
 }

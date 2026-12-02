@@ -32,7 +32,7 @@ describe("o contrato com o Rust", () => {
   it.each([
     ["ErroUi", "ErroUi"], ["ArranqueDto", "Arranque"], ["CursoDto", "Curso"], ["CadeirasDto", "Cadeiras"], ["SemestreDto", "Semestre"],
     ["CadeiraDto", "Cadeira"], ["AulaPorLerDto", "AulaPorLer"], ["AulaDto", "Aula"], ["AulaAbertaDto", "AulaAberta"],
-    ["TranscricaoDto", "Transcricao"], ["SegmentoDto", "Segmento"], ["VideosDto", "Videos"], ["VideoOferecidoDto", "VideoOferecido"],
+    ["ApontamentosDto", "Apontamentos"], ["PedidoGuardar", "PedidoGuardar"], ["GuardadosDto", "Guardados"], ["TranscricaoDto", "Transcricao"], ["SegmentoDto", "Segmento"], ["VideosDto", "Videos"], ["VideoOferecidoDto", "VideoOferecido"],
     ["PedidoImportar", "PedidoImportar"], ["PedidoAula", "PedidoAula"], ["ImportadaDto", "Importada"], ["ResultadoDto", "Resultado"],
     ["EstadoFilaDto", "EstadoFila"], ["JobDto", "Job"], ["EtapaDto", "Etapa"], ["PreparacaoDto", "Preparacao"],
   ])("%s e %s têm os mesmos campos", (rust, ts) => {
@@ -66,10 +66,24 @@ describe("o contrato com o Rust", () => {
     expect(daPagina).toEqual(doRust);
   });
 
+  it("a_pagina_dos_apontamentos_tem_a_mesma_csp_e_o_mesmo_endereco_dos_dois_lados", () => {
+    const rust = ler("src-tauri/src/esquema.rs");
+    const regras = /const CSP_DAS_NOTAS = \[([\s\S]*?)\n\]/.exec(ler("scripts/partilhados.mjs"))![1];
+    expect([...regras.matchAll(/"([^"]+)"/g)].map((m) => m[1]).join("; ")).toBe(/CSP_DAS_NOTAS: &str = "([^"]+)"/.exec(rust)![1]);
+    const origem = /ORIGEM_DAS_NOTAS: &str = "([^"]+)"/.exec(rust)![1];
+    expect(ler("src/notas/ponte.ts")).toContain(`"${origem}/notas.html"`);
+    expect(ler("src/notas/pagina.js")).toContain(`"${new URL(origem).hostname}"`);
+    // Nenhuma permissão é para páginas de fora da app.
+    expect(ler("src-tauri/capabilities/default.json")).not.toContain("remote");
+  });
+
   it("a_pagina_cabe_numa_csp_fechada", () => {
     const { csp } = JSON.parse(ler("src-tauri/tauri.conf.json")).app.security as { csp: string };
     expect(csp).not.toMatch(/unsafe|https:|\*/);
-    const fontes = ["index.html", "src/app.ts", "src/dom.ts"].map(ler).join("");
+    // A única página dentro da janela é a dos apontamentos. As imagens das aulas são só para ela.
+    expect(/frame-src ([^;]+);/.exec(csp)![1]).toBe("http://recap-notas.pagina.localhost");
+    expect(csp).not.toContain("recap-aula");
+    const fontes = ["index.html", "src/app.ts", "src/dom.ts", "src/vistas/apontamentos.ts", "src/componentes/menu.ts"].map(ler).join("");
     expect(fontes).not.toMatch(/\son\w+=|innerHTML =|style="/);
   });
 });

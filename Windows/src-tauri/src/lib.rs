@@ -1,8 +1,10 @@
 pub mod aplicacao;
+mod apontamentos;
 mod comandos;
 pub mod definicoes;
 pub mod descargas;
 pub mod dto;
+pub mod esquema;
 pub mod plataforma;
 pub mod servicos;
 pub mod sistema;
@@ -15,7 +17,8 @@ use servicos::{SemCredenciais, ServicosDaApp};
 use sistema::{Sistema, SistemaReal};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{async_runtime, AppHandle, DragDropEvent, Emitter, Manager, RunEvent, WindowEvent};
+use tauri::plugin::TauriPlugin;
+use tauri::{async_runtime, AppHandle, DragDropEvent, Emitter, Manager, RunEvent, Url, WindowEvent, Wry};
 
 /// As pastas da app: as definições, o que é só deste PC (a fila e os modelos) e, por defeito, as aulas.
 struct Pastas {
@@ -94,10 +97,23 @@ fn mostrar_janela(app: &AppHandle) {
     }
 }
 
+/// A janela nunca sai da app: um endereço que lá caia (um link largado, por exemplo) não abre. No Windows isto só vê a janela;
+/// a iframe dos apontamentos está presa pela `frame-src` da CSP e pelo `sandbox` dela.
+fn so_a_app() -> TauriPlugin<Wry> {
+    tauri::plugin::Builder::new("so-a-app").on_navigation(|_, url| pode_navegar(url)).build()
+}
+
+fn pode_navegar(url: &Url) -> bool {
+    let da_app = matches!((url.scheme(), url.host_str()), ("http", Some("tauri.localhost")) | ("tauri", _) | ("about", _));
+    // No Mac (só a desenvolver) as iframes também passam por aqui.
+    da_app || (cfg!(dev) && (url.host_str() == Some("localhost") || url.scheme() == esquema::NOTAS))
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    esquema::registar(tauri::Builder::default())
         // Tem de ser o primeiro: duas apps abertas eram duas filas a escrever no mesmo `fila.json` e a fazer o mesmo.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| mostrar_janela(app)))
+        .plugin(so_a_app())
         .setup(|app| {
             let aplicacao = criar_aplicacao(app.handle())?;
             app.manage(aplicacao.clone());
@@ -122,6 +138,9 @@ pub fn run() {
             comandos::atualizar,
             comandos::aula,
             comandos::marcar_revista,
+            comandos::guardar_apontamentos,
+            comandos::a_editar,
+            comandos::abrir_ligacao,
             comandos::mostrar_pasta,
             comandos::procurar,
             comandos::criar_aula,

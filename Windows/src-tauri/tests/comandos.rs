@@ -3,6 +3,10 @@
 
 #[path = "../../nucleo/tests/comum/mod.rs"]
 mod comum;
+#[path = "comandos/apontamentos.rs"]
+mod apontamentos;
+#[path = "comandos/esquema.rs"]
+mod esquema;
 
 use comum::claude_fingido::resposta;
 use comum::servicos_fingidos::{ate, ServicosFingidos};
@@ -38,6 +42,7 @@ struct SistemaFingido {
     memoria: AtomicU64,
     gpu: AtomicBool,
     abertas: Mutex<Vec<PathBuf>>,
+    ligacoes: Mutex<Vec<String>>,
     versoes_pedidas: AtomicUsize,
 }
 
@@ -63,6 +68,10 @@ impl Sistema for SistemaFingido {
     }
     fn mostrar_pasta(&self, pasta: &Path) -> Result<(), String> {
         self.abertas.lock().unwrap().push(pasta.to_path_buf());
+        Ok(())
+    }
+    fn abrir_ligacao(&self, url: &str) -> Result<(), String> {
+        self.ligacoes.lock().unwrap().push(url.to_string());
         Ok(())
     }
 }

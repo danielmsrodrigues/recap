@@ -82,11 +82,21 @@ pub fn cores() -> Option<Cores> {
 }
 
 pub fn mostrar_pasta(pasta: &Path) -> Result<(), String> {
-    let caminho = HSTRING::from(sem_prefixo_longo(&pasta.to_string_lossy()));
+    abrir(w!("explore"), &sem_prefixo_longo(&pasta.to_string_lossy())).map_err(|c| format!("o Explorador não a abriu (código {c})"))
+}
+
+/// Só para endereços http(s) já confirmados: o ShellExecute também corre programas.
+pub fn abrir_ligacao(url: &str) -> Result<(), String> {
+    abrir(w!("open"), url).map_err(|c| format!("o Windows não abriu o browser (código {c})"))
+}
+
+/// O ShellExecute. O erro é o código que ele devolve.
+fn abrir(verbo: PCWSTR, o_que: &str) -> Result<(), isize> {
+    let o_que = HSTRING::from(o_que);
     // SAFETY: os textos vivem até ao fim da chamada; o COM inicia-se e termina nesta thread, só se fomos nós a iniciá-lo.
     unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
-        let r = ShellExecuteW(None, w!("explore"), &caminho, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let r = ShellExecuteW(None, verbo, &o_que, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         if com {
             CoUninitialize();
         }
@@ -94,7 +104,7 @@ pub fn mostrar_pasta(pasta: &Path) -> Result<(), String> {
         if r.0 as isize > 32 {
             Ok(())
         } else {
-            Err(format!("o Explorador não a abriu (código {})", r.0 as isize))
+            Err(r.0 as isize)
         }
     }
 }

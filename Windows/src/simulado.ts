@@ -2,8 +2,10 @@
 // `?caso=…` escolhe um (ver `CASOS`). Nada disto corre na app.
 
 import type { Api, Eventos } from "./api";
+import type { Loja } from "./estado";
+import { DERIVADAS, HTML_MAU, SERIES, simples } from "./simulado-notas";
 import type {
-  Arranque, Aula, AulaAberta, Cadeira, Caminho, Chave, Curso, ErroUi, Etapa, Job, PedidoAula, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
+  Arranque, Aula, AulaAberta, Cadeira, Caminho, Chave, Curso, ErroUi, Etapa, Guardados, Job, PedidoAula, PedidoGuardar, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
 } from "./tipos";
 
 export const CASOS = [
@@ -14,6 +16,13 @@ export const CASOS = [
   { id: "por-ler", nome: "Uma cadeira, aulas, uma transcrição e as definições do curso por ler" },
   { id: "a-transcrever", nome: "Uma aula a transcrever e outra em espera" },
   { id: "a-gerar", nome: "Uns apontamentos a chegar do Claude" },
+  { id: "apontamentos", nome: "Uns apontamentos com tudo: fórmulas, tabela, esquema, slide e caixas" },
+  { id: "editar", nome: "Os mesmos, já a editar" },
+  { id: "mudou-por-fora", nome: "Apontamentos que mudam noutro sítio a cada 6 segundos, enquanto se leem" },
+  { id: "conflito", nome: "A editar uns apontamentos que mudaram noutro sítio: escreve e espera" },
+  { id: "nao-grava", nome: "A editar com o disco cheio: escreve, espera, e tenta sair da aula" },
+  { id: "a-escrever", nome: "Os apontamentos a chegar do Claude, na aula aberta" },
+  { id: "html-mau", nome: "Apontamentos com HTML mau: nada pode acontecer" },
   { id: "falhou", nome: "Um trabalho falhado, com o vídeo em falta" },
   { id: "pausa", nome: "O Claude sem sessão, com apontamentos à espera" },
   { id: "por-gravar", nome: "Uma transcrição feita que o disco não deixou gravar" },
@@ -38,6 +47,8 @@ export interface Simulado extends Api {
   chamadas: { nome: string; pedido?: unknown }[];
   /** O próximo pedido deste comando falha assim. */
   falhar(comando: keyof Api, erro: ErroUi): void;
+  /** Todos os pedidos deste comando falham assim, até `reparar`. */
+  falharSempre(comando: keyof Api, erro: ErroUi): void;
   /** A próxima resposta deste comando, já com os dados de agora, só chega quando se chamar o que isto devolve. */
   adiar(comando: keyof Api): () => void;
   /** A próxima importação cria a cadeira nova e falha a criar a aula. */
@@ -51,27 +62,23 @@ export interface Simulado extends Api {
   tirarPasta(calada?: boolean): void;
   instalarClaude(comSessao: boolean): void;
   pedirFecho(motivo: Eventos["fecho-pedido"]): void;
+  /** Os apontamentos de uma aula, pelo tema, como estão "no disco". */
+  notasDe(tema: string): string;
+  /** Os apontamentos mudam noutro sítio. */
+  mudarNotas(tema: string, texto: string): void;
+  /** As cópias das versões que entraram em conflito: nome e texto. */
+  copias(tema: string): [string, string][];
+  tirarAula(tema: string): void;
+  /** A fila começa a gerar os apontamentos desta aula. */
+  gerarPorFora(tema: string): void;
+  /** Os casos que se veem com uma aula já aberta: abre-a, e faz o que falta para o caso aparecer. */
+  demonstrar(loja: Loja): Promise<void>;
 }
 
 const SEM2: Semestre = { ano: 2, numero: 1, nome: "2.º ano · 1.º semestre" };
 const SEM1: Semestre = { ano: 1, numero: 2, nome: "1.º ano · 2.º semestre" };
 const MODELO = 574_041_195;
 const RAIZ = "C:\\Users\\Ana\\Aulas";
-
-const APONTAMENTOS = `# Séries numéricas
-
-## Resumo
-A aula definiu o que é uma série e quando converge. O critério da razão resolve quase todos os casos com fatoriais.
-
-## Somas parciais [04:12]
-Chama-se **soma parcial** a $S_n = a_1 + a_2 + \\dots + a_n$. A série converge se $S_n$ tiver limite.
-
-- Se $a_n$ não tende para zero, a série diverge.
-- O contrário não é verdade: a série harmónica diverge.
-
-## Critério da razão [27:40]
-Com $L = \\lim \\left|\\frac{a_{n+1}}{a_n}\\right|$, a série converge se $L < 1$ e diverge se $L > 1$.
-`;
 
 const FALAS = [
   "Bom dia. Hoje começamos pela definição de derivada, que é o que nos faltava depois dos limites.",
@@ -102,6 +109,10 @@ interface Detalhe {
   porLer?: string;
   gerar?: AulaAberta["gerar"];
   edicoesManuais?: boolean;
+  /** Os apontamentos, se não forem os de sempre. */
+  notas?: string;
+  editadoEm?: string | null;
+  copias?: [string, string][];
 }
 
 /** Como `chave_do_caminho` no Rust. */
@@ -114,6 +125,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   const ouvintes = new Map<string, Set<(d: never) => void>>();
   const emitir = <E extends keyof Eventos>(evento: E, dados: Eventos[E]) => ouvintes.get(evento)?.forEach((f) => f(dados as never));
   const falhas = new Map<string, ErroUi>();
+  const falhasDeSempre = new Map<string, ErroUi>();
   const adiadas = new Map<string, Promise<void>>();
   let cadeiraSemAula = false;
   const chamadas: Simulado["chamadas"] = [];
@@ -182,7 +194,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   let estragada = caso === "erro";
   let semPasta = caso === "sem-pasta";
   const precisaDaPasta = new Set<keyof Api>([
-    "cursos", "cadeiras", "aula", "marcarRevista", "mostrarPasta", "procurar", "criarAula", "importarVideo", "localizarVideo", "gerarApontamentos", "transcrever",
+    "cursos", "cadeiras", "aula", "guardarApontamentos", "marcarRevista", "mostrarPasta", "procurar", "criarAula", "importarVideo", "localizarVideo", "gerarApontamentos", "transcrever",
   ]);
   let avisosDoRecap: string[] = [];
 
@@ -204,6 +216,35 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   const feitas = [{ fase: "concluida", progresso: 1, detalhe: "1 h 32 min de áudio" }, { fase: "concluida", progresso: 1, detalhe: "412 frases · Large v3 Turbo" }] as const;
   const encontrar = (tema: string): Aula => [...porCurso.values()].flat().flatMap((c) => c.aulas).find((a) => a.tema.startsWith(tema))!;
   const daAula = (pasta: string) => [...porCurso.values()].flat().flatMap((c) => c.aulas).find((a) => a.chave === chaveDe(pasta));
+
+  // MARK: Os apontamentos
+
+  const notasDa = (a: Aula): string => {
+    const d = detalhes.get(a.pasta) ?? {};
+    return (d.notas ??= a.tema === "Derivadas" ? DERIVADAS : simples(a.titulo, a.tema));
+  };
+  const porNotas = (a: Aula, notas: string) => void detalhes.set(a.pasta, { ...detalhes.get(a.pasta), notas });
+  const versaoDe = (t: string) => `${t.length}-${[...t].reduce((n, c) => (n * 31 + c.codePointAt(0)!) | 0, 7)}`;
+  const guardar = (p: PedidoGuardar): Guardados => {
+    const a = existe(p.aula);
+    const atual = notasDa(a);
+    const d = detalhes.get(a.pasta)!;
+    let conflito: string | null = null;
+    if (p.versao !== versaoDe(atual) && atual !== p.texto) {
+      const q = new Date();
+      const n = (x: number) => String(x).padStart(2, "0");
+      conflito = `apontamentos.conflito-${q.getFullYear()}-${n(q.getMonth() + 1)}-${n(q.getDate())}-${n(q.getHours())}${n(q.getMinutes())}.md`;
+      d.copias = [...(d.copias ?? []), [conflito, atual]];
+    }
+    const editadoAntes = d.editadoEm ?? null;
+    Object.assign(d, { notas: p.texto, editadoEm: p.repor ? p.editadoEm : new Date().toISOString() });
+    d.edicoesManuais = d.editadoEm !== null;
+    return { versao: versaoDe(p.texto), conflito, editadoAntes, aviso: null };
+  };
+  const mudarNotas = (tema: string, texto: string) => {
+    porNotas(encontrar(tema), texto);
+    emitir("pasta-mudou", null);
+  };
 
   // MARK: A preparação
 
@@ -251,8 +292,14 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       ];
       break;
     }
+    case "html-mau":
+      porNotas(encontrar("Derivadas"), HTML_MAU);
+      break;
+    case "a-escrever":
+      jobs = [job(encontrar("Derivadas"), "aCorrer", { soApontamentos: true, texto: SERIES.slice(0, 60), etapas: etapas(saltadas, saltadas, { fase: "emCurso", detalhe: "Claude Code (subscrição) · claude-sonnet-5-5" }) })];
+      break;
     case "a-gerar":
-      jobs = [job(encontrar("Integrais"), "aCorrer", { texto: APONTAMENTOS.slice(0, 300), etapas: etapas(...feitas, { fase: "emCurso", detalhe: "Claude Code (subscrição) · claude-sonnet-5-5" }) })];
+      jobs = [job(encontrar("Integrais"), "aCorrer", { texto: SERIES.slice(0, 300), etapas: etapas(...feitas, { fase: "emCurso", detalhe: "Claude Code (subscrição) · claude-sonnet-5-5" }) })];
       break;
     case "falhou": {
       const a = encontrar("Aula 5");
@@ -291,7 +338,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       break;
     case "caminhos": {
       const a = encontrar("Derivadas");
-      jobs = [job({ ...a, pasta: emCaminho(a.pasta.normalize("NFD").toUpperCase()) }, "aCorrer", { soApontamentos: true, texto: APONTAMENTOS.slice(0, 200), etapas: etapas(saltadas, saltadas, { fase: "emCurso" }) })];
+      jobs = [job({ ...a, pasta: emCaminho(a.pasta.normalize("NFD").toUpperCase()) }, "aCorrer", { soApontamentos: true, texto: SERIES.slice(0, 200), etapas: etapas(saltadas, saltadas, { fase: "emCurso" }) })];
       break;
     }
     case "guia":
@@ -352,6 +399,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     const j = jobs.find((x) => x.estado === "aCorrer");
     if (!j) return;
     const a = daAula(j.pasta);
+    if (a && j.gerarApontamentos) porNotas(a, SERIES);
     if (a) Object.assign(a, { temTranscricao: true, duracao: 5520, ...(j.gerarApontamentos ? { temApontamentos: true, revista: false } : {}) });
     mudar(j.id, { estado: "concluido", avisos, texto: "", etapas: j.etapas.map((x) => (x.fase === "saltada" ? x : { ...x, fase: "concluida", progresso: 1 })) });
   };
@@ -372,8 +420,8 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     const agoraEtapa = j.etapas[i];
     if (!agoraEtapa) return;
     if (agoraEtapa.etapa === "apontamentos") {
-      if (j.texto.length >= APONTAMENTOS.length) return acabar();
-      return mudar(j.id, { texto: APONTAMENTOS.slice(0, j.texto.length + 40) });
+      if (j.texto.length >= SERIES.length) return acabar();
+      return mudar(j.id, { texto: SERIES.slice(0, j.texto.length + 40) });
     }
     const progresso = (agoraEtapa.progresso ?? 0) + 0.03;
     if (progresso < 1) return mudar(j.id, { etapas: j.etapas.map((x, k) => (k === i ? { ...x, progresso } : x)) });
@@ -410,7 +458,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
 
   const pedido = <T>(nome: keyof Api, corpo: unknown, f: () => T): Promise<T> => {
     chamadas.push({ nome, pedido: corpo });
-    const falha = falhas.get(nome);
+    const falha = falhas.get(nome) ?? falhasDeSempre.get(nome);
     if (falha) {
       falhas.delete(nome);
       return Promise.reject(falha);
@@ -465,6 +513,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   return {
     chamadas,
     falhar: (comando, erro) => void falhas.set(comando, erro),
+    falharSempre: (comando, erro) => void falhasDeSempre.set(comando, erro),
     adiar(comando) {
       const { promise, resolve } = Promise.withResolvers<void>();
       adiadas.set(comando, promise);
@@ -478,7 +527,10 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       c.aulas = [aula(c.nome, c.aulas.length + 1, "Chegou da nuvem", 0), ...c.aulas];
       emitir("pasta-mudou", null);
     },
-    reparar: () => void (estragada = semPasta = false),
+    reparar() {
+      estragada = semPasta = false;
+      falhasDeSempre.clear();
+    },
     tirarPasta(calada = false) {
       semPasta = true;
       if (!calada) emitir("pasta-mudou", null);
@@ -487,6 +539,33 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       paradoAoVerificar = false;
       Object.assign(preparacao.claude, { instalado: true, sessao: comSessao, pronto: comSessao, erro: null });
       preparacao.completa = comSessao && preparacao.modelo.descarregado;
+    },
+    notasDe: (tema) => notasDa(encontrar(tema)),
+    mudarNotas,
+    copias: (tema) => detalhes.get(encontrar(tema).pasta)?.copias ?? [],
+    tirarAula(tema) {
+      const c = daRaiz().find((x) => x.aulas.some((a) => a.tema === tema))!;
+      c.aulas = c.aulas.filter((a) => a.tema !== tema);
+      emitir("pasta-mudou", null);
+    },
+    gerarPorFora(tema) {
+      jobs = [job(encontrar(tema), "aCorrer", { soApontamentos: true, etapas: etapas(saltadas, saltadas, { fase: "emCurso" }) })];
+      emitir("fila", null);
+    },
+    async demonstrar(loja) {
+      const comAula = ["apontamentos", "editar", "mudou-por-fora", "conflito", "nao-grava", "a-escrever", "html-mau"];
+      if (!comAula.includes(caso)) return;
+      const a = encontrar("Derivadas");
+      loja.abrirAula(a.chave);
+      if (caso === "mudou-por-fora") {
+        let n = 0;
+        setInterval(() => mudarNotas("Derivadas", DERIVADAS.replace("## Definição", `## Juntado no Mac\n\n${"Uma frase escrita noutro computador. ".repeat(++n * 3)}\n\n## Definição`)), 6000);
+      }
+      if (!["editar", "conflito", "nao-grava"].includes(caso)) return;
+      while (loja.e.desenhada !== a.chave) await new Promise((r) => setTimeout(r, 50));
+      await loja.comecarEdicao();
+      if (caso === "conflito") mudarNotas("Derivadas", `${DERIVADAS}\n- Escrito no Mac ao mesmo tempo.\n`);
+      if (caso === "nao-grava") falhasDeSempre.set("guardarApontamentos", { codigo: "disco", mensagem: "Não foi possível guardar os apontamentos: não se conseguiu gravar o ficheiro: o disco está cheio." });
     },
     pedirFecho: (motivo) => emitir("fecho-pedido", motivo),
 
@@ -513,12 +592,19 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         const d = detalhes.get(pasta) ?? {};
         return {
           pasta, video: d.video ?? null, transcricaoPorLer: d.porLer ?? null,
+          apontamentos: a.temApontamentos ? { texto: notasDa(a), versao: versaoDe(notasDa(a)) } : null, apontamentosPorLer: null, imagens: "/tests/dados/aula/",
           transcricao: a.temTranscricao && !d.porLer ? { idioma: "pt", modelo: "ggml-large-v3-turbo-q5_0.bin", duracao: 5520, segmentos } : null,
           gerar: d.gerar ?? { pode: true, aviso: null }, ultimaGeracao: a.temApontamentos ? "subscrição · 12 400 + 6100 tokens" : null,
           geradaEm: a.temApontamentos ? a.criadaEm : null, edicoesManuais: d.edicoesManuais ?? false,
         };
       }),
     marcarRevista: (pasta, revista) => pedido("marcarRevista", { pasta, revista }, () => void (existe(pasta).revista = revista)),
+    guardarApontamentos: (p) => pedido("guardarApontamentos", p, () => guardar(p)),
+    aEditar: (sim) => pedido("aEditar", sim, () => undefined),
+    abrirLigacao: (url) =>
+      pedido("abrirLigacao", url, () => {
+        if (opcoes.vivo) window.open(url, "_blank", "noopener");
+      }),
     mostrarPasta: (pasta) => pedido("mostrarPasta", pasta, () => undefined),
     procurar: (curso, termo) =>
       pedido("procurar", termo, () => {
@@ -529,6 +615,10 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         for (const a of (porCurso.get(curso) ?? []).flatMap((c) => c.aulas).sort((x, y) => y.data.localeCompare(x.data))) {
           const daqui = (r: Pick<Resultado, "origem" | "trecho" | "inicio">) => lista.push({ pasta: a.pasta, chave: a.chave, titulo: a.titulo, cadeira: a.cadeira, ...r });
           if (tem(a.titulo)) daqui({ origem: "titulo", trecho: a.titulo, inicio: null });
+          if (a.temApontamentos) {
+            const limpa = (l: string) => l.replace(/^[#>\-*+ \t]+/, "").replace(/\*\*|[${}_\\]/g, "");
+            notasDa(a).split("\n").filter(tem).slice(0, 3).forEach((l) => daqui({ origem: "apontamentos", trecho: limpa(l), inicio: null }));
+          }
           // Só algumas aulas têm a fala, para não serem todas iguais.
           if (a.temTranscricao && a.numero === 4) segmentos.filter((s) => tem(s.texto)).slice(0, 3).forEach((s) => daqui({ origem: "transcricao", trecho: s.texto, inicio: s.inicio }));
         }

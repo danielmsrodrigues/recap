@@ -22,6 +22,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub const APONTAMENTOS_MD: &str = "apontamentos.md";
 /// A versão anterior, guardada antes de cada regeneração.
@@ -337,6 +338,13 @@ pub fn guardar_apontamentos(
     Ok(feitos.geracao.clone())
 }
 
+/// Quem troca os apontamentos de uma aula tem de ter isto na mão: entre a fila os copiar e pôr os novos no lugar, uma gravação
+/// do que se está a editar na janela perdia-se. Nunca se pede com ele já na mão.
+pub fn trinco_dos_apontamentos() -> MutexGuard<'static, ()> {
+    static TRINCO: Mutex<()> = Mutex::new(());
+    TRINCO.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A cópia dos apontamentos atuais, os novos, o excerto da cadeira e o `aula.json`, por esta ordem: pare-se onde se
 /// parar, os anteriores estão num dos dois ficheiros. Com os novos já no lugar, o que falhar a seguir é só um aviso.
 fn escrever(
@@ -348,12 +356,14 @@ fn escrever(
     aviso: &dyn Fn(Progresso),
 ) -> Result<(), ErroGeracao> {
     let ficheiro = pasta.join(APONTAMENTOS_MD);
+    let trinco = trinco_dos_apontamentos();
     match insistir(|| ler_bytes(&ficheiro)) {
         Ok(atuais) => gravar_bytes(&pasta.join(APONTAMENTOS_ANTERIOR_MD), &atuais).map_err(ErroGeracao::Disco)?,
         Err(ErroDisco::NaoExiste) => {}
         Err(e) => return Err(ErroGeracao::Disco(e)),
     }
     gravar_bytes(&ficheiro, notas.as_bytes()).map_err(ErroGeracao::Disco)?;
+    drop(trinco);
     if let Err(e) = escrever_excerto(sobre, pasta) {
         aviso(Progresso::Aviso(format!("Os apontamentos ficaram guardados, mas não o que a aula disse sobre a cadeira: {e}.")));
     }

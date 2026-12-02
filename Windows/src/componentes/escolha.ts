@@ -23,6 +23,7 @@ interface Escolha {
   aoEscolher: (valor: string) => void;
   icone?: NomeIcone;
   classe?: string;
+  tabindex?: string;
 }
 
 export function escolha(loja: Loja, c: Escolha): No {
@@ -77,7 +78,7 @@ export function escolha(loja: Loja, c: Escolha): No {
     h(
       "button",
       {
-        type: "button", id: c.id, role: "combobox", classe: "caixa", "aria-haspopup": "listbox", "aria-expanded": String(!!aberta),
+        type: "button", id: c.id, role: "combobox", classe: "caixa", tabindex: c.tabindex, "aria-haspopup": "listbox", "aria-expanded": String(!!aberta),
         "aria-controls": aberta ? `${c.id}-lista` : undefined, "aria-activedescendant": aberta ? idDe(aberta.ativa) : undefined,
         "aria-label": `${c.rotulo}: ${c.opcoes[atual]?.nome ?? "por escolher"}`,
         ao: { click: () => (aberta ? fechar() : abrir()), keydown: tecla, blur: () => loja.e.escolha?.id === c.id && fechar() },
@@ -98,7 +99,7 @@ export function escolha(loja: Loja, c: Escolha): No {
 }
 
 /** Por baixo do botão ou, se não couber, por cima. Fixa na janela, para nenhuma coluna a cortar. */
-function encostar(el: HTMLElement): void {
+export function encostar(el: HTMLElement): void {
   const caixa = el.parentElement!.getBoundingClientRect();
   const margem = 8;
   const porBaixo = innerHeight - caixa.bottom - margem;

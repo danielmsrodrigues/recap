@@ -8,7 +8,7 @@ pub mod pdf;
 mod sistema;
 
 #[cfg(windows)]
-pub use sistema::{abrir_audio, cores, manter_acordado, memoria_gb, mostrar_pasta, paginas_pdf, tem_gpu};
+pub use sistema::{abrir_audio, abrir_ligacao, cores, manter_acordado, memoria_gb, mostrar_pasta, paginas_pdf, tem_gpu};
 
 #[cfg(not(windows))]
 pub use outros::*;
@@ -52,6 +52,9 @@ mod outros {
         None
     }
     pub fn mostrar_pasta(_: &Path) -> Result<(), String> {
+        Err(SO_NO_WINDOWS.into())
+    }
+    pub fn abrir_ligacao(_: &str) -> Result<(), String> {
         Err(SO_NO_WINDOWS.into())
     }
 }

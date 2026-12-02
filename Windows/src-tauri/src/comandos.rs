@@ -50,6 +50,24 @@ pub async fn marcar_revista(app: App<'_>, aula: String, revista: bool) -> R<()> 
 }
 
 #[tauri::command]
+pub async fn guardar_apontamentos(app: App<'_>, pedido: PedidoGuardar) -> R<GuardadosDto> {
+    a_parte(app, move |a| a.guardar_apontamentos(pedido)).await
+}
+
+/// A página começou ou acabou de editar: enquanto edita, fechar a janela passa primeiro por ela.
+#[tauri::command]
+pub async fn a_editar(app: App<'_>, sim: bool) -> R<()> {
+    app.a_editar(sim);
+    Ok(())
+}
+
+/// Um link dos apontamentos, no browser do utilizador.
+#[tauri::command]
+pub async fn abrir_ligacao(app: App<'_>, url: String) -> R<()> {
+    a_parte(app, move |a| a.abrir_ligacao(&url)).await
+}
+
+#[tauri::command]
 pub async fn mostrar_pasta(app: App<'_>, pasta: String) -> R<()> {
     a_parte(app, move |a| a.mostrar_pasta(&pasta)).await
 }

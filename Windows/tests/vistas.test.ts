@@ -54,6 +54,10 @@ const escrever = async (campo: HTMLElement | null, t: string) => {
 };
 const aulas = () => todos('.lista [role="option"]');
 const aulaDaLista = (t: string) => aulas().find((a) => texto(a).includes(t))!;
+const verTranscricao = async () => {
+  todos('[role="tab"]').find((t) => texto(t) === "Transcrição")!.click();
+  await calma();
+};
 const cadeira = (n: string) => todos(".barra [data-nav]").find((b) => texto(b).includes(n))!;
 const folha = () => q('[role="dialog"]');
 const tituloDaFolha = () => texto(document.getElementById(folha()?.getAttribute("aria-labelledby") ?? ""));
@@ -107,14 +111,15 @@ describe("as três colunas", () => {
     expect(texto(q(".detalhe h1"))).toBe("Aula 4 · Derivadas");
     expect(texto(q(".detalhe .subtitulo"))).toContain("Cálculo · 26 de novembro de 2026");
     expect(aulaDaLista("Derivadas").getAttribute("aria-selected")).toBe("true");
+    await verTranscricao();
     const linhas = todos(".transcricao li");
     expect(linhas.length).toBeGreaterThan(3);
     expect(texto(q("time", linhas[0]))).toBe("00:00");
     expect(texto(linhas.find((l) => l.classList.contains("aluno")))).toContain("Aluno");
     expect(botao("Gerar de novo…")).toBeTruthy();
     expect(botao("Abrir pasta")).toBeTruthy();
-    // Os apontamentos e o Estudo ainda não existem: não há painéis a fingir.
-    expect(todos('[role="tab"]').length).toBe(0);
+    // O Estudo ainda não existe: não há painéis a fingir.
+    expect(todos('[role="tab"]').map(texto)).toEqual(["Apontamentos", "Transcrição"]);
   });
 
   it("inicio_fecha_a_aula", async () => {
@@ -163,6 +168,7 @@ describe("por rever e revista", () => {
     const seguinte = texto(q(".aviso-revista small")).replace("Próxima: ", "");
     await carregar("Próxima", q(".aviso-revista")!);
     expect(texto(q(".detalhe h1"))).toBe(seguinte);
+    await verTranscricao();
     expect(todos(".transcricao li").length).toBeGreaterThan(0);
     expect(q(".aviso-revista")).toBeNull();
   });
@@ -383,10 +389,12 @@ describe("a fila", () => {
     q(".fila button")!.click();
     await calma();
     expect(texto(q(".etapa.emCurso"))).toContain("Gerar apontamentos");
-    const antes = texto(q(".texto-a-chegar"));
+    const aChegar = () => app.loja.notasAMostrar()!;
+    const antes = aChegar().md;
+    expect([aChegar().emStreaming, antes.length > 0]).toEqual([true, true]);
     api.avancar();
     await calma();
-    expect(texto(q(".texto-a-chegar")).length).toBeGreaterThan(antes.length);
+    expect(aChegar().md.length).toBeGreaterThan(antes.length);
     await carregar("Cancelar", q(".trabalho")!);
     expect(texto(q(".trabalho"))).toContain("Cancelado");
   });
@@ -513,6 +521,7 @@ describe("a aula", () => {
     await abrir("mac");
     aulaDaLista("Determinantes").click();
     await calma();
+    await verTranscricao();
     expect(todos(".transcricao li").length).toBeGreaterThan(0);
     expect(q(".video-em-falta")).toBeNull();
   });
@@ -530,6 +539,7 @@ describe("a aula", () => {
     await abrir("por-ler");
     aulaDaLista("Ondas").click();
     await calma();
+    await verTranscricao();
     expect(texto(q(".detalhe"))).toContain("não se consegue ler o ficheiro transcricao.json");
     expect(botao("Transcrever")).toBeFalsy();
   });
@@ -777,6 +787,7 @@ describe("respostas fora de ordem", () => {
     soltarAula();
     await calma();
     expect(texto(q(".detalhe h1"))).toBe("Aula 4 · Derivadas");
+    await verTranscricao();
     expect(todos(".transcricao li").length).toBeGreaterThan(0);
   });
 
@@ -807,7 +818,7 @@ describe("caminhos escritos de outra forma", () => {
     expect(texto(q(".detalhe h1"))).toBe("Aula 4 · Derivadas");
     expect(aulaDaLista("Derivadas").getAttribute("aria-selected")).toBe("true");
     expect(q(".trabalho")).toBeTruthy();
-    expect(texto(q(".texto-a-chegar"))).toContain("Séries");
+    expect(app.loja.notasAMostrar()!.md).toContain("Séries");
   });
 });
 

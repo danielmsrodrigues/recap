@@ -1,0 +1,67 @@
+/* O que muda no `Web/notes.css` (que não se altera) para os apontamentos serem da janela do Windows: a letra, a cor de destaque
+   e os fundos de bloco, que no escuro ficavam iguais ao da coluna. Medidas, tamanhos e espaços são os do `notes.css`. */
+
+/* O `notes.js` desenha os esquemas com a letra "-apple-system", e o `notes.css` pede a "SF Mono". Aqui são estas. */
+@font-face { font-family: "-apple-system"; font-weight: 400; src: local("Segoe UI"), local("SegoeUI"); }
+@font-face { font-family: "-apple-system"; font-weight: 600; src: local("Segoe UI Semibold"), local("SegoeUI-Semibold"); }
+@font-face { font-family: "-apple-system"; font-weight: 700; src: local("Segoe UI Bold"), local("SegoeUI-Bold"); }
+@font-face { font-family: "SF Mono"; src: local("Cascadia Mono"), local("CascadiaMono-Regular"), local("Consolas"); }
+
+:root {
+  --acento-claro: #005fb8;
+  --acento-escuro: #60cdff;
+  --destaque: var(--acento-claro);
+  --definicao: var(--acento-claro);
+  --texto: #1b1b1b;
+  --texto-suave: #5a5a5a;
+  --chip: color-mix(in srgb, var(--destaque) 10%, var(--fundo));
+  --sobre-destaque: #fff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fundo: #2b2b2b;
+    --fundo-bloco: #373737;
+    --borda: #4d4d4d;
+    --destaque: var(--acento-escuro);
+    --definicao: var(--acento-escuro);
+    --texto: #fff;
+    --texto-suave: #c4c4c4;
+    --chip: color-mix(in srgb, var(--destaque) 16%, var(--fundo));
+    --sobre-destaque: #000;
+    --fundo-extra: #41361c;
+    --fundo-importante: #3b3353;
+    --fundo-erro: #4a2d29;
+    --fundo-guia: #22413f;
+    --mencionado: #9a9a9a;
+  }
+}
+
+html, body { font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+html { scrollbar-color: color-mix(in srgb, var(--texto) 45%, transparent) transparent; scrollbar-width: thin; scrollbar-gutter: stable both-edges; }
+main { overflow-wrap: anywhere; }
+
+/* Nada dos apontamentos se desenha fora deles. */
+main { position: relative; contain: paint; }
+
+/* Tabelas largas deslizam sozinhas, em vez da página toda. */
+main > table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; overflow-wrap: normal; }
+
+/* A mesma coluna do cabeçalho da aula, que está por cima (`--lado` em estilo.css), com menos ar antes do título. */
+html:not(.conversa):not(.impressao):not(.embutida) main { max-width: none; padding: 20px max(20px, calc((100% - 588px) / 2)) 88px; }
+
+:focus-visible { outline: 2px solid var(--texto); outline-offset: 2px; border-radius: 2px; }
+body.editar main:focus-visible { outline: none; }
+
+#editor-formula { font-family: inherit; border-radius: 8px; }
+#editor-formula button { border-radius: 4px; border-color: color-mix(in srgb, var(--texto) 45%, transparent); }
+#editor-formula .ef-aplicar { border-color: transparent; color: var(--sobre-destaque); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Alto contraste do Windows: os fundos das caixas desaparecem. */
+@media (forced-colors: active) {
+  blockquote, pre, .esquema, #editor-formula { border: 1px solid CanvasText; }
+}

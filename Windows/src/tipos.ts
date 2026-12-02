@@ -85,10 +85,38 @@ export interface AulaAberta {
   video: { nome: string; caminho: string; existe: boolean } | null;
   transcricao: Transcricao | null;
   transcricaoPorLer: string | null;
+  apontamentos: Apontamentos | null;
+  apontamentosPorLer: string | null;
+  /** O início do endereço das imagens da aula, para `Notas.mostrar`. */
+  imagens: string;
   gerar: { pode: boolean; aviso: string | null };
   ultimaGeracao: string | null;
   geradaEm: string | null;
   edicoesManuais: boolean;
+}
+
+export interface Apontamentos {
+  texto: string;
+  /** Devolve-se ao gravar: diz se o ficheiro mudou entretanto. */
+  versao: string;
+}
+
+export interface PedidoGuardar {
+  aula: Caminho;
+  texto: string;
+  versao: string | null;
+  /** `texto` é o original, e a data da última edição volta a ser `editadoEm`. */
+  repor: boolean;
+  editadoEm: string | null;
+}
+
+export interface Guardados {
+  versao: string;
+  /** O ficheiro tinha mudado por fora: a outra versão está na pasta da aula, com este nome. */
+  conflito: string | null;
+  editadoAntes: string | null;
+  /** O texto ficou guardado, mas houve algo que não. */
+  aviso: string | null;
 }
 
 export interface Transcricao {
@@ -198,4 +226,5 @@ export interface Preparacao {
   completa: boolean;
 }
 
-export type MotivoFecho = "aProcessar" | "porGuardar";
+/** "aEditar": só falta a página gravar os apontamentos que se estão a editar. */
+export type MotivoFecho = "aProcessar" | "porGuardar" | "aEditar";

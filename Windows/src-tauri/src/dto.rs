@@ -229,12 +229,49 @@ pub struct AulaAbertaDto {
     pub transcricao: Option<TranscricaoDto>,
     /// Há uma transcrição, mas não se lê: não é o mesmo que não haver.
     pub transcricao_por_ler: Option<String>,
+    pub apontamentos: Option<ApontamentosDto>,
+    /// Há apontamentos, mas não se leem.
+    pub apontamentos_por_ler: Option<String>,
+    /// O início do endereço das imagens da aula, para a página dos apontamentos (ver `esquema.rs`).
+    pub imagens: String,
     pub gerar: GerarDto,
     /// "subscrição · 12 400 + 6100 tokens".
     pub ultima_geracao: Option<String>,
     pub gerada_em: Option<String>,
     /// Os apontamentos foram mudados à mão depois de gerados.
     pub edicoes_manuais: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApontamentosDto {
+    pub texto: String,
+    /// Devolve-se ao gravar: diz se o ficheiro mudou entretanto.
+    pub versao: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PedidoGuardar {
+    pub aula: String,
+    pub texto: String,
+    /// A versão em que se estava a escrever; `null` se não havia apontamentos.
+    pub versao: Option<String>,
+    /// Descartar a edição: `texto` é o original, e a data da última edição volta a ser `editado_em`.
+    pub repor: bool,
+    pub editado_em: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardadosDto {
+    pub versao: String,
+    /// O ficheiro tinha mudado por fora: a outra versão está na pasta da aula, com este nome.
+    pub conflito: Option<String>,
+    /// A data da última edição antes desta gravação, para a repor se se descartar.
+    pub editado_antes: Option<String>,
+    /// O texto ficou guardado, mas houve algo que não.
+    pub aviso: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

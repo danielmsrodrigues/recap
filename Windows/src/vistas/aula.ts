@@ -1,26 +1,29 @@
 // A coluna da direita: a aula aberta. O cabeçalho e o que se pode fazer com ela, o trabalho da fila, e o conteúdo.
 //
-// O conteúdo é a lista de `secoes`: por agora só a transcrição (e o texto a chegar do Claude). Os apontamentos e o painel
-// Estudo entram aí, cada um no seu ficheiro.
+// O conteúdo está em separadores, cada um no seu ficheiro. A página dos apontamentos fica fora daqui (ver `apontamentos.ts`).
 
 import { botao, botaoIcone, vazio } from "../componentes/comuns";
 import { icone, pilulaPdf } from "../componentes/icones";
-import { dataLonga, duracao, tempo } from "../datas";
+import { dataLonga, duracao } from "../datas";
 import { h, type Filho, type No } from "../dom";
-import { ativo, type Loja } from "../estado";
-import type { Aula, AulaAberta, Job, Transcricao } from "../tipos";
+import { ativo, type Loja, type Separador } from "../estado";
+import type { Aula, AulaAberta, Job } from "../tipos";
+import { barrasDasNotas, semNotas } from "./apontamentos";
 import { cartaoDoTrabalho } from "./fila";
+import { transcricao } from "./transcricao";
 
 export function vistaDaAula(loja: Loja, aula: Aula): No {
   const { aberta, erroDaAberta } = loja.e;
   const job = loja.jobDe(aula.chave);
+  const atual = loja.separador();
   return h(
     "article",
-    { classe: "detalhe da-aula", chave: aula.chave, "aria-labelledby": "titulo-da-aula" },
-    cabecalho(loja, aula, aberta, job),
-    job && cartaoDoTrabalho(loja, job),
+    { classe: ["detalhe da-aula", loja.notasAVista() && "com-notas", loja.e.edicao && "a-editar"].filter(Boolean).join(" "), chave: aula.chave, "aria-labelledby": "titulo-da-aula" },
+    h("div", { classe: "topo", chave: "topo" }, cabecalho(loja, aula, aberta, job), job && cartaoDoTrabalho(loja, job)),
+    separadores(loja, atual),
+    barrasDasNotas(loja),
     erroDaAberta && vazio("aviso", "Não foi possível abrir esta aula", h("p", {}, erroDaAberta), botao("Tentar de novo", { ao: () => void loja.atualizar() })),
-    secoes(loja, aula, aberta, job),
+    painel(loja, aula, aberta, job, atual),
   );
 }
 
@@ -29,17 +32,57 @@ export function vistaSoDoTrabalho(loja: Loja, job: Job): No {
   return h(
     "article",
     { classe: "detalhe da-aula", chave: job.chave, "aria-labelledby": "titulo-da-aula" },
-    h("header", { classe: "cabecalho" }, h("h1", { id: "titulo-da-aula" }, job.titulo), h("p", { classe: "subtitulo" }, "Esta aula agora não se consegue ler, mas o trabalho dela está na fila.")),
-    cartaoDoTrabalho(loja, job),
+    h(
+      "div",
+      { classe: "painel" },
+      h("header", { classe: "cabecalho" }, h("h1", { id: "titulo-da-aula" }, job.titulo), h("p", { classe: "subtitulo" }, "Esta aula agora não se consegue ler, mas o trabalho dela está na fila.")),
+      cartaoDoTrabalho(loja, job),
+    ),
   );
 }
 
-function secoes(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job | undefined): Filho[] {
-  return [textoAChegar(job), aberta && transcricao(loja, aula, aberta, job)];
+const SEPARADORES: { id: Separador; nome: string }[] = [{ id: "apontamentos", nome: "Apontamentos" }, { id: "transcricao", nome: "Transcrição" }];
+
+function separadores(loja: Loja, atual: Separador): No {
+  const tecla = (e: KeyboardEvent) => {
+    const i = SEPARADORES.findIndex((s) => s.id === atual);
+    const n = SEPARADORES.length;
+    const para = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+    if (para === undefined) return;
+    e.preventDefault();
+    loja.escolherSeparador(SEPARADORES[para].id);
+    document.getElementById(`separador-${SEPARADORES[para].id}`)?.focus();
+  };
+  return h(
+    "div",
+    { classe: "separadores", role: "tablist", "aria-label": "Conteúdo da aula", chave: "separadores", ao: { keydown: tecla } },
+    SEPARADORES.map((s) =>
+      h(
+        "button",
+        {
+          type: "button", role: "tab", id: `separador-${s.id}`, "aria-selected": String(s.id === atual), "aria-controls": s.id === atual ? `painel-${s.id}` : undefined,
+          tabindex: s.id === atual ? "0" : "-1", ao: { click: () => loja.escolherSeparador(s.id) },
+        },
+        s.nome,
+      ),
+    ),
+  );
+}
+
+/** O que está no separador, se não for a página dos apontamentos (que é da janela: ver `paginaDasNotas`). */
+function painel(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job | undefined, atual: Separador): Filho {
+  if (!aberta || (atual === "apontamentos" && loja.notasAMostrar())) return null;
+  return h(
+    "div",
+    { classe: "painel", role: "tabpanel", id: `painel-${atual}`, "aria-labelledby": `separador-${atual}`, chave: `painel-${atual}`, tabindex: "0" },
+    atual === "apontamentos" ? semNotas(loja, aula, aberta, job) : transcricao(loja, aula, aberta, job),
+  );
 }
 
 function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job | undefined): No {
   const ocupada = !!job && ativo(job);
+  const { edicao } = loja.e;
+  const naoEdita = loja.porqueNaoEdita();
   const gerado = aberta?.geradaEm ? `Apontamentos de ${dataLonga(aberta.geradaEm)}` : null;
   const estado = aula.temApontamentos ? null : aula.temTranscricao ? "Sem apontamentos" : "Por transcrever";
   const subtitulo = [aula.cadeira, dataLonga(aula.data), aula.duracao !== null && duracao(aula.duracao), estado, gerado].filter(Boolean).join(" · ");
@@ -56,8 +99,13 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
       { classe: "acoes" },
       (aberta?.transcricao || aula.temApontamentos) &&
         botao(gerar, {
-          tipo: aula.temApontamentos ? "normal" : "principal", icone: "centelha", inativo: ocupada || !aberta?.transcricao || naoPode, ao: () => loja.gerar(aula),
+          tipo: aula.temApontamentos ? "normal" : "principal", icone: "centelha", inativo: ocupada || !!edicao || !aberta?.transcricao || naoPode, ao: () => loja.gerar(aula),
           props: { "aria-describedby": naoPode ? "porque-nao" : undefined },
+        }),
+      aberta?.apontamentos && !edicao &&
+        botao("Editar", {
+          icone: "lapis", inativo: !!naoEdita, ao: () => void loja.comecarEdicao(),
+          props: { id: "editar", title: "Editar os apontamentos (Ctrl+E)", "aria-describedby": naoEdita ? "porque-nao-edita" : undefined },
         }),
       aula.temApontamentos &&
         botao(aula.revista ? "Revista" : "Marcar como revista", {
@@ -66,6 +114,7 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
         }),
       botaoIcone("pasta", "Abrir pasta", () => void loja.tentar(() => loja.api.mostrarPasta(aula.pasta))),
     ),
+    naoEdita && aberta?.apontamentos && h("p", { classe: "nota", id: "porque-nao-edita" }, naoEdita),
     naoPode && h("p", { classe: "mensagem", id: "porque-nao" }, icone("livro"), h("span", {}, aberta!.gerar.aviso)),
     // Já transcrita, o vídeo não faz falta nenhuma (e os das aulas do Mac nunca estão neste PC).
     !aula.temTranscricao && aberta?.video && !aberta.video.existe &&
@@ -77,67 +126,4 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
         botao("Localizar vídeo…", { ao: () => void loja.localizarVideo(aula) }),
       ),
   );
-}
-
-/** Os apontamentos enquanto chegam do Claude, ainda em Markdown. */
-function textoAChegar(job: Job | undefined): Filho {
-  if (!job || job.estado !== "aCorrer" || !job.texto) return null;
-  return h(
-    "section",
-    { classe: "a-chegar", chave: "a-chegar" },
-    h("h2", { id: "titulo-a-chegar" }, "A escrever os apontamentos…"),
-    h("div", { classe: "texto-a-chegar", role: "region", "aria-labelledby": "titulo-a-chegar", tabindex: "0", depois: seguirOFim }, job.texto),
-  );
-}
-
-/** O texto que chega puxa a vista para baixo, a não ser que se tenha subido para ler. */
-function seguirOFim(el: HTMLElement & { ultimo?: number }): void {
-  const estavaNoFim = el.ultimo === undefined || el.scrollTop + el.clientHeight >= el.ultimo - 24;
-  if (estavaNoFim) el.scrollTop = el.scrollHeight;
-  el.ultimo = el.scrollHeight;
-}
-
-// ---------------------------------------------------------------------------
-// A transcrição
-// ---------------------------------------------------------------------------
-
-function transcricao(loja: Loja, aula: Aula, aberta: AulaAberta, job: Job | undefined): Filho {
-  if (aberta.transcricaoPorLer) {
-    return vazio("aviso", "A transcrição não se lê", h("p", {}, aberta.transcricaoPorLer), botao("Tentar de novo", { ao: () => void loja.atualizar() }));
-  }
-  if (aberta.transcricao) return listaDaTranscricao(loja, aula.chave, aberta.transcricao);
-  if (job && ativo(job)) return vazio("onda", "Ainda sem transcrição", h("p", {}, "A transcrição aparece aqui quando estiver pronta."));
-  return vazio(
-    "onda", "Ainda sem transcrição", h("p", {}, "Esta aula ainda não foi transcrita."),
-    aberta.video?.existe && !job && botao("Transcrever", { tipo: "principal", ao: () => void loja.tentar(() => loja.api.transcrever(aula.pasta, true)) }),
-  );
-}
-
-function listaDaTranscricao(loja: Loja, chave: string, t: Transcricao): No {
-  const destino = loja.e.destino?.chave === chave ? loja.e.destino.tempo : null;
-  // O que está a ser dito nesse momento: o último que já tinha começado.
-  const alvo = destino === null ? -1 : t.segmentos.findLastIndex((s) => s.inicio <= destino + 0.01);
-  return h(
-    "section",
-    { classe: "transcricao", "aria-labelledby": "titulo-da-transcricao", chave: "transcricao" },
-    h("h2", { id: "titulo-da-transcricao" }, "Transcrição"),
-    t.segmentos.length === 0 && h("p", { classe: "nota" }, "Não se ouviu ninguém a falar neste vídeo."),
-    // Uma aula tem milhares de linhas: só se refazem quando ela muda.
-    h("ol", { memo: [t, alvo], depois: mostrarAlvo }, () =>
-      t.segmentos.map((s, i) =>
-        h(
-          "li",
-          { classe: [s.aluno && "aluno", i === alvo && "alvo"].filter(Boolean).join(" ") },
-          h("time", {}, tempo(s.inicio)), h("p", {}, s.aluno && h("span", { classe: "quem" }, "Aluno"), s.aluno && " ", s.texto),
-        ),
-      ),
-    ),
-  );
-}
-
-/** Vai ao momento pedido, uma vez por pedido. */
-function mostrarAlvo(el: HTMLElement & { mostrado?: Element | null }): void {
-  const alvo = el.querySelector(".alvo");
-  if (alvo && alvo !== el.mostrado) alvo.scrollIntoView?.({ block: "center" });
-  el.mostrado = alvo;
 }

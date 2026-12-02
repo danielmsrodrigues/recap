@@ -7,17 +7,20 @@
 //!   em `terminar`; ninguém guarda outra referência a ela. O que ela avisa passa por uma thread à parte: na dela não se
 //!   pode esperar por esse trinco.
 
+use crate::apontamentos;
 use crate::definicoes::DefinicoesGuardadas;
 use crate::descargas::{Descargas, Quem};
 use crate::dto::*;
+use crate::esquema::AulaMostrada;
 use crate::servicos::EscolhaDeModelo;
 use crate::sistema::Sistema;
 use crate::vigia::{dentro_de, Armar, Proprias, Vigia};
-use chrono::{DateTime, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use nucleo::aula::{ler_transcricao, AULA_JSON};
 use nucleo::biblioteca::{alterar_aula, chave_do_caminho, mesmo_caminho};
 use nucleo::disco::{self, caminho_fs, e_ficheiro, e_pasta, falta, gravar, insistir, ler, nome_de_pasta, ErroDisco};
 use nucleo::fila::{EstadoJob, Fila, Job};
+use nucleo::geracao::APONTAMENTOS_MD;
 use nucleo::modelos::Extra;
 use nucleo::servicos::Servicos;
 use nucleo::texto::nfc;
@@ -29,12 +32,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
+use tauri::Url;
 use uuid::Uuid;
 
 /// Os vídeos que se aceitam (os do Mac; o `.mkv` o Windows também lê).
 pub const EXTENSOES: [&str; 4] = ["mp4", "mov", "m4v", "mkv"];
 /// Um segundo pedido de fecho, passado isto sem a página dizer que mostra a pergunta, fecha: ela deixou de responder.
 const PACIENCIA: Duration = Duration::from_secs(2);
+const MAIOR_LIGACAO: usize = 2048;
 
 /// O que se diz à interface: só que deve voltar a perguntar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +52,7 @@ pub enum Aviso {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fecho {
     Fechar,
-    /// "aProcessar" ou "porGuardar".
+    /// "aProcessar", "porGuardar" ou "aEditar".
     Perguntar(&'static str),
 }
 
@@ -79,6 +84,9 @@ pub struct Aplicacao {
     /// O primeiro pedido de fecho que a página ainda não disse que mostra.
     fecho_por_ver: Mutex<Option<Instant>>,
     verificado: Mutex<Option<Verificado>>,
+    mostrada: AulaMostrada,
+    /// A página está a editar uns apontamentos, e só ela sabe o que falta gravar.
+    a_editar: AtomicBool,
 }
 
 /// O que deu a última vez que se correu o Claude Code para ver se responde. Vale enquanto o executável for o mesmo.
@@ -138,6 +146,8 @@ impl Aplicacao {
                 pagina_pronta: AtomicBool::new(false),
                 fecho_por_ver: Mutex::default(),
                 verificado: Mutex::default(),
+                mostrada: AulaMostrada::default(),
+                a_editar: AtomicBool::new(false),
             }
         })
     }
@@ -153,6 +163,7 @@ impl Aplicacao {
     /// O primeiro pedido da página.
     pub fn arranque(&self) -> ArranqueDto {
         self.pagina_pronta.store(true, SeqCst);
+        self.a_editar(false);
         let _ = self.definicoes.carregar();
         ArranqueDto {
             versao: nucleo::VERSAO.to_string(),
@@ -168,6 +179,8 @@ impl Aplicacao {
             return Fecho::Fechar;
         }
         let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.por_guardar))));
+        // A página grava primeiro o que falta e só depois responde, ou pergunta.
+        let motivo = motivo.or(self.a_editar.load(SeqCst).then_some("aEditar"));
         let Some(motivo) = motivo else { return Fecho::Fechar };
         let mut pedido = trancar(&self.fecho_por_ver);
         if pedido.is_some_and(|p| p.elapsed() >= PACIENCIA) {
@@ -175,6 +188,10 @@ impl Aplicacao {
         }
         pedido.get_or_insert_with(Instant::now);
         Fecho::Perguntar(motivo)
+    }
+
+    pub fn a_editar(&self, sim: bool) {
+        self.a_editar.store(sim, SeqCst);
     }
 
     /// A página está a mostrar a pergunta: enquanto o disser, é a pessoa que decide.
@@ -279,6 +296,10 @@ impl Aplicacao {
             Ok(t) => (t.map(TranscricaoDto::de), None),
             Err(e) => (None, Some(e.to_string())),
         };
+        let (notas, notas_por_ler) = match apontamentos::ler(&p) {
+            Ok(n) => (n.map(|n| ApontamentosDto { texto: n.texto, versao: n.versao }), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         let gerar = pode_gerar(&p, p.parent().unwrap_or(&p));
         let ultima = meta.geracoes.last();
         Ok(AulaAbertaDto {
@@ -286,6 +307,9 @@ impl Aplicacao {
             video: meta.video.as_ref().map(|v| VideoDto { nome: nome_do_video(&v.caminho), existe: e_ficheiro(Path::new(&v.caminho)), caminho: v.caminho.clone() }),
             transcricao,
             transcricao_por_ler: por_ler,
+            apontamentos: notas,
+            apontamentos_por_ler: notas_por_ler,
+            imagens: self.mostrada.mostrar(&p),
             gerar: GerarDto { pode: gerar != PodeGerar::NaoTemGuiaDoMac, aviso: gerar.mensagem().map(String::from) },
             ultima_geracao: ultima.map(|g| g.resumo()),
             gerada_em: ultima.map(|g| iso(g.data)),
@@ -296,6 +320,42 @@ impl Aplicacao {
     fn ler_aula(&self, pasta: &Path) -> R<AulaMeta> {
         let lida = insistir(|| ler::<AulaMeta>(&pasta.join(AULA_JSON)));
         Ok(lida.map_err(|e| do_disco("Não foi possível ler esta aula", e))?.valor)
+    }
+
+    /// A pasta da aula que se está a ver, se este é o `id` dela no endereço das imagens.
+    pub fn pasta_mostrada(&self, id: &str) -> Option<PathBuf> {
+        self.mostrada.pasta(id)
+    }
+
+    /// O que se está a editar. Ver `apontamentos.rs`.
+    pub fn guardar_apontamentos(&self, p: PedidoGuardar) -> R<GuardadosDto> {
+        let b = self.biblioteca()?;
+        let aula = self.validar_aula(&b, &p.aula)?;
+        let nao_guarda = |e| do_disco("Não foi possível guardar os apontamentos", e);
+        let guardados = apontamentos::guardar(&aula, &p.texto, p.versao.as_deref()).map_err(nao_guarda)?;
+        self.proprias.registar(&aula.join(APONTAMENTOS_MD));
+        guardados.conflito.iter().for_each(|c| self.proprias.registar(c));
+        // Com o texto no disco, não registar a edição é só um aviso (é o que avisa antes de gerar de novo por cima dela).
+        let editado_em = if p.repor { p.editado_em.and_then(|d| d.parse().ok()) } else { Some(Utc::now()) };
+        let mut antes = None;
+        let registada = insistir(|| {
+            alterar_aula(&aula, |m| antes = std::mem::replace(&mut m.editado_em, editado_em))
+        });
+        self.proprias.registar(&aula.join(AULA_JSON));
+        Ok(GuardadosDto {
+            versao: guardados.versao,
+            conflito: guardados.conflito.and_then(|c| Some(c.file_name()?.to_string_lossy().into_owned())),
+            editado_antes: antes.map(iso),
+            aviso: registada.err().map(|e| format!("O texto ficou guardado, mas não o registo de que o mudaste à mão, em aula.json: {e}.")),
+        })
+    }
+
+    /// Um link dos apontamentos, no browser. Só da web: o resto (ficheiros, programas) não se abre a pedido de um texto.
+    pub fn abrir_ligacao(&self, url: &str) -> R<()> {
+        let da_web = |u: &Url| matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && u.username().is_empty() && u.password().is_none();
+        let url = Url::parse(url).ok().filter(|u| da_web(u) && u.as_str().len() <= MAIOR_LIGACAO);
+        let url = url.ok_or_else(|| ErroUi::novo("ligacao", "Só se abrem links de páginas da web."))?;
+        self.sistema.abrir_ligacao(url.as_str()).map_err(|e| ErroUi::novo("ligacao", format!("Não foi possível abrir o link: {e}.")))
     }
 
     pub fn marcar_revista(&self, aula: &str, revista: bool) -> R<()> {

@@ -749,6 +749,7 @@ time {
 /* ---------------------------------------------------------------- A coluna da direita */
 
 .direita {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -843,7 +844,96 @@ time {
 
 /* A aula */
 
-.cabecalho { padding-bottom: 20px; border-bottom: 1px solid var(--traco); }
+/* O cabeçalho, os separadores e as barras ficam; só o que está por baixo desliza (a página dos apontamentos, por si). A coluna
+   é a mesma da página: 588 px de texto ao centro (ver src/notas/pagina.css). */
+.da-aula {
+  --lado: max(20px, calc((100% - 588px) / 2));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.da-aula > * { flex: none; max-width: none; margin: 0; }
+.da-aula.com-notas { flex: 0 1 auto; }
+.da-aula > .topo { flex: 0 1 auto; min-height: 88px; overflow: auto; padding: 20px var(--lado) 12px; }
+.da-aula > .painel, .da-aula > .vazio { flex: 1; min-height: 0; overflow: auto; padding: 20px var(--lado) 88px; }
+.da-aula > .painel:focus-visible { outline-offset: -2px; }
+
+.separadores {
+  display: flex;
+  gap: 4px;
+  padding-inline: calc(var(--lado) - 12px);
+  border-bottom: 1px solid var(--traco);
+}
+
+.separadores button {
+  position: relative;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  color: var(--texto-2);
+}
+
+.separadores button:hover { color: var(--texto); }
+.separadores button:focus-visible { outline-offset: -4px; }
+.separadores [aria-selected="true"] { font-weight: 600; color: var(--texto); }
+
+.separadores [aria-selected="true"]::after {
+  position: absolute;
+  inset: auto 12px 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--acento);
+  content: "";
+}
+
+/* A página dos apontamentos. Fora de vista fica com o mesmo tamanho, para não perder o sítio onde se estava a ler. */
+.notas { flex: 1 0 240px; min-height: 0; }
+.notas iframe { display: block; width: 100%; height: 100%; border: 0; }
+.notas:focus-within { outline: none; }
+
+.notas.fora {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.barra-das-notas, .aviso-das-notas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--traco);
+  background: var(--coluna);
+}
+
+.barra-das-notas .botao { flex: none; }
+.edicao .ferramentas { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.edicao .escolha { width: 172px; }
+.edicao .risco { width: 1px; height: 20px; margin-inline: 4px; background: var(--traco); }
+.edicao .com-menu .botao { gap: 6px; padding-inline: 8px; color: inherit; }
+.edicao [aria-pressed="true"] { background: var(--subtil-forte); color: var(--acento); }
+.edicao .dito { flex: 1 1 120px; min-width: 0; text-align: end; overflow-wrap: anywhere; }
+.edicao .mensagem { flex: 1 0 100%; }
+.lista-de-escolha [role="menuitem"]:focus { outline: none; }
+
+.procura-nas-notas .procura { flex: 0 1 380px; min-width: 160px; margin: 0; }
+.procura-nas-notas input { padding-inline-end: 104px; }
+.procura-nas-notas .conta { position: absolute; top: 8px; right: 12px; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--texto-2); pointer-events: none; }
+.procura-nas-notas .nenhum { color: var(--mal); }
+.procura-nas-notas > .botao:last-child { margin-inline-start: auto; }
+
+.aviso-das-notas { flex: none; flex-wrap: nowrap; background: var(--atencao-fundo); }
+.aviso-das-notas > .icone { color: var(--atencao); }
+.aviso-das-notas p { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+
+/* Numa janela baixa, a editar, o espaço é do texto. */
+@media (max-height: 720px) {
+  .a-editar .topo .acoes { display: none; }
+}
 
 .cabecalho .titulo {
   display: flex;
@@ -854,7 +944,7 @@ time {
 
 .cabecalho h1 { min-width: 0; font-size: 24px; line-height: 32px; user-select: text; }
 .cabecalho .subtitulo { margin-top: 4px; color: var(--texto-2); overflow-wrap: anywhere; }
-.cabecalho .acoes { margin-top: 16px; }
+.cabecalho .acoes { margin-top: 12px; }
 .cabecalho .mensagem { margin-top: 12px; }
 
 .trabalho {
@@ -890,22 +980,7 @@ time {
 .trabalho > .acoes { justify-content: flex-end; margin-top: 16px; }
 .trabalho > .acoes .nota { margin-inline-end: auto; }
 
-.a-chegar { margin-top: 24px; }
-
-.texto-a-chegar {
-  overflow: auto;
-  max-height: max(200px, 46vh);
-  margin-top: 8px;
-  padding: 16px;
-  border: 1px solid var(--traco);
-  border-radius: 8px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  user-select: text;
-}
-
-.transcricao { margin-top: 24px; }
-.transcricao h2 { margin-bottom: 8px; }
+.transcricao { margin-inline: -8px; }
 
 .transcricao li {
   display: grid;
@@ -1115,7 +1190,7 @@ time {
 /* Alto contraste do Windows: as cores de fundo desaparecem, por isso o escolhido leva contorno. */
 @media (forced-colors: active) {
   .linha[aria-current], .aula[aria-selected="true"], .opcao.ativa, .transcricao .alvo,
-  .opcoes [aria-checked="true"], .interruptor[aria-checked="true"] .calha { outline: 2px solid Highlight; outline-offset: -2px; }
+  .separadores [aria-selected="true"], .edicao [aria-pressed="true"], .opcoes [aria-checked="true"], .interruptor[aria-checked="true"] .calha { outline: 2px solid Highlight; outline-offset: -2px; }
   .progresso { border: 1px solid CanvasText; height: 6px; }
   .progresso span { background: Highlight; }
   .cor, .sigla { forced-color-adjust: none; }

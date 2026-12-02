@@ -22,6 +22,8 @@ pub trait Sistema: Send + Sync {
     fn cores(&self) -> Option<Cores>;
     /// Abre uma pasta no Explorador.
     fn mostrar_pasta(&self, pasta: &Path) -> Result<(), String>;
+    /// Abre um endereço http(s), já confirmado, no browser.
+    fn abrir_ligacao(&self, url: &str) -> Result<(), String>;
 }
 
 pub struct SistemaReal;
@@ -55,5 +57,9 @@ impl Sistema for SistemaReal {
 
     fn mostrar_pasta(&self, pasta: &Path) -> Result<(), String> {
         crate::plataforma::mostrar_pasta(pasta)
+    }
+
+    fn abrir_ligacao(&self, url: &str) -> Result<(), String> {
+        crate::plataforma::abrir_ligacao(url)
     }
 }

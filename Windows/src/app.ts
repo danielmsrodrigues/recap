@@ -7,6 +7,7 @@ import { icone, soLeitor } from "./componentes/icones";
 import { h, pintar, type Filho, type No } from "./dom";
 import { Loja, type Folha } from "./estado";
 import type { Arranque } from "./tipos";
+import { avisosDasNotas, paginaDasNotas } from "./vistas/apontamentos";
 import { vistaDaAula, vistaSoDoTrabalho } from "./vistas/aula";
 import { colunaDasAulas } from "./vistas/aulas";
 import { barraLateral } from "./vistas/cadeiras";
@@ -55,11 +56,19 @@ export async function montar(raiz: HTMLElement, api: Api, opcoes: { agora?: () =
   const menu = (e: Event) => {
     if (!(e.target as Element).closest("input, textarea, code") && !getSelection()?.toString()) e.preventDefault();
   };
+  // Um atalho da app com o foco nos apontamentos, que estão noutra janela: chega como se fosse desta.
+  loja.notas.em("tecla", (t) => document.dispatchEvent(new KeyboardEvent("keydown", { ...t, cancelable: true })));
+  const gravar = () => loja.gravarEdicao();
+  const tema = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const mudouTema = () => loja.mudouTema();
+  tema?.addEventListener("change", mudouTema);
   // Uma folha de preparação aberta vê sozinha que se instalou o Claude Code entretanto.
   const voltou = () => loja.e.folhas.some((f) => f.tipo === "preparar") && void loja.lerPreparacao();
   document.addEventListener("keydown", atalho);
   document.addEventListener("contextmenu", menu);
   window.addEventListener("focus", voltou);
+  window.addEventListener("blur", gravar);
+  document.addEventListener("visibilitychange", gravar);
   desenhar();
   await loja.arrancar();
   return {
@@ -70,6 +79,9 @@ export async function montar(raiz: HTMLElement, api: Api, opcoes: { agora?: () =
       document.removeEventListener("keydown", atalho);
       document.removeEventListener("contextmenu", menu);
       window.removeEventListener("focus", voltou);
+      window.removeEventListener("blur", gravar);
+      tema?.removeEventListener("change", mudouTema);
+      document.removeEventListener("visibilitychange", gravar);
       pintar(raiz, []);
     },
   };
@@ -91,18 +103,30 @@ function destaque(a: Arranque | null): void {
 function atalhos(loja: Loja, e: KeyboardEvent): void {
   const tecla = e.key.toLowerCase();
   const ctrl = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+  const comCtrl = e.ctrlKey && !e.altKey && !e.metaKey;
   const livre = loja.e.folhas.length === 0;
   let fazer: (() => void) | null = null;
   if (tecla === "f5" || (ctrl && tecla === "r")) fazer = () => void loja.atualizar();
   else if (ctrl && tecla === "o") fazer = () => livre && void loja.escolherVideos();
   else if (ctrl && tecla === ",") fazer = () => livre && loja.abrirPreparar();
-  else if (ctrl && tecla === "f") {
+  else if (comCtrl && tecla === "f") {
+    // Com uns apontamentos abertos, procura-se neles; com Shift, ou sem eles, em todas as aulas.
+    const neles = !e.shiftKey && loja.podeProcurarNasNotas();
     fazer = () => {
-      const campo = document.querySelector<HTMLInputElement>("#procurar");
-      if (livre) campo?.focus();
-      if (livre) campo?.select();
+      if (!livre) return;
+      if (neles) loja.abrirProcuraNasNotas();
+      // Depois de a barra aparecer.
+      queueMicrotask(() => {
+        const campo = document.querySelector<HTMLInputElement>(neles ? "#procurar-nas-notas" : "#procurar");
+        campo?.focus();
+        campo?.select();
+      });
     };
-  }
+  } else if (tecla === "f3" || (comCtrl && tecla === "g")) fazer = () => livre && loja.e.procuraNotas && loja.notas.andarProcura(e.shiftKey ? -1 : 1);
+  else if (ctrl && tecla === "e") fazer = () => livre && void loja.comecarEdicao();
+  else if (ctrl && tecla === "enter" && loja.e.edicao) fazer = () => livre && void loja.concluirEdicao();
+  // Vem da página dos apontamentos; as outras barras tratam do seu.
+  else if (tecla === "escape" && e.target === document && loja.e.procuraNotas) fazer = () => loja.fecharProcuraNasNotas();
   if (!fazer) return;
   // Mesmo sem nada a fazer: recarregar a página ou a procura do browser não são para aqui.
   e.preventDefault();
@@ -119,7 +143,7 @@ function janela(loja: Loja): No[] {
     h(
       "div",
       { classe: "janela", chave: "janela", inert: e.folhas.length > 0 },
-      barraLateral(loja), colunaDasAulas(loja), h("main", { classe: "direita" }, faixas(loja), detalhe(loja)),
+      barraLateral(loja), colunaDasAulas(loja), h("main", { classe: "direita" }, faixas(loja), avisosDasNotas(loja), detalhe(loja), paginaDasNotas(loja)),
     ),
     // Fora da janela, para se ver e ouvir também com uma folha aberta.
     avisos(loja),
@@ -130,6 +154,8 @@ function janela(loja: Loja): No[] {
 
 function detalhe(loja: Loja): Filho {
   const { e } = loja;
+  // Uma edição a meio está sempre à vista, mesmo que a aula ou a pasta toda tenham desaparecido.
+  if (e.edicao && e.selecao) return vistaDaAula(loja, loja.aulaDe(e.selecao) ?? e.edicao.aula);
   if (loja.semPasta()) {
     return h(
       "div",

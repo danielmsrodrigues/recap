@@ -4,7 +4,8 @@ import { andar, botao, cor, vazio } from "../componentes/comuns";
 import { girador, icone, marca, pilulaPdf, soLeitor } from "../componentes/icones";
 import { contar, dataCurta, tempo } from "../datas";
 import { h, type Filho, type No } from "../dom";
-import type { Loja } from "../estado";
+import type { Loja, Sitio } from "../estado";
+import { marcar, termosParaRealcar } from "../procura";
 import { estaPorRever, matizes, porDia, porRever, semana, sigla, todasAsAulas } from "../revisao";
 import type { Aula, Cadeira, Resultado } from "../tipos";
 
@@ -179,7 +180,7 @@ function resultados(loja: Loja): Filho {
       g.map((r) =>
         h(
           "button",
-          { type: "button", classe: "resultado", title: ONDE[r.origem], ao: { click: () => loja.abrirAula(r.chave, r.inicio ?? undefined) } },
+          { type: "button", classe: "resultado", title: ONDE[r.origem], ao: { click: () => loja.abrirAula(r.chave, sitioDe(r, pesquisa)) } },
           r.inicio === null ? icone(r.origem === "titulo" ? "texto" : "documento") : h("time", {}, tempo(r.inicio)),
           h("span", {}, soLeitor(`${ONDE[r.origem]}: `), realcar(r.trecho, pesquisa)),
         ),
@@ -188,26 +189,14 @@ function resultados(loja: Loja): Filho {
   );
 }
 
+function sitioDe(r: Resultado, pesquisa: string): Sitio | undefined {
+  if (r.inicio !== null) return { tempo: r.inicio };
+  return r.origem === "apontamentos" ? { termos: termosParaRealcar(r.trecho, pesquisa) } : undefined;
+}
+
 /** O trecho com as palavras procuradas marcadas, sem ligar a maiúsculas nem a acentos. */
 export function realcar(trecho: string, termo: string): Filho[] {
-  const dobrar = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-  const palavras = termo.split(/\s+/u).map(dobrar).filter(Boolean);
-  // Letra a letra, para saber a que bocado do texto original corresponde cada bocado do dobrado.
-  const letras = [...trecho.normalize("NFC")];
-  let dobrado = "";
-  const origem: number[] = [];
-  letras.forEach((l, i) => {
-    for (const d of dobrar(l)) {
-      for (let k = 0; k < d.length; k++) origem.push(i);
-      dobrado += d;
-    }
-  });
-  const marcada = new Array<boolean>(letras.length).fill(false);
-  for (const p of palavras) {
-    for (let i = dobrado.indexOf(p); i >= 0; i = dobrado.indexOf(p, i + p.length)) {
-      for (let k = i; k < i + p.length; k++) marcada[origem[k]] = true;
-    }
-  }
+  const { letras, marcada } = marcar(trecho, termo);
   const saida: Filho[] = [];
   for (let i = 0; i < letras.length; ) {
     let j = i;

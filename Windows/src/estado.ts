@@ -2,11 +2,23 @@
 // desenhar a janela (ver `app.ts`).
 
 import { erroUi, type Api } from "./api";
+import { Edicao, type EstadoEdicao } from "./notas/edicao";
+import { Notas, type Formato, type Ligacao, type Procura } from "./notas/ponte";
+import { resolver, seccoes } from "./notas/seccoes";
 import { chaveDoSemestre, proximaPorRever, semestres } from "./revisao";
 import type {
   Arranque, Aula, AulaAberta, Cadeira, Cadeiras, Caminho, Chave, Curso, ErroUi, EstadoFila, Job, MotivoFecho, PedidoImportar, Preparacao,
   Resultado, Semestre, VideoOferecido, Videos,
 } from "./tipos";
+
+export type Separador = "apontamentos" | "transcricao";
+
+/** Onde ir numa aula: um momento da transcrição, um texto dos apontamentos (o primeiro que existir) ou uma secção deles. */
+export interface Sitio {
+  tempo?: number;
+  termos?: string[];
+  seccao?: Ligacao;
+}
 
 export type Filtro = { tipo: "inicio" | "todas" | "porRever" | "semana" } | { tipo: "cadeira"; chave: Chave };
 
@@ -57,8 +69,21 @@ export interface Estado {
   selecao: Chave | null;
   aberta: AulaAberta | null;
   erroDaAberta: string | null;
-  /** Onde ir na aula aberta (um resultado da procura). */
-  destino: { chave: Chave; tempo: number } | null;
+  /** O momento da transcrição a mostrar; `vez` muda a cada pedido, para se poder repetir o mesmo. */
+  destino: { chave: Chave; tempo: number; vez: number } | null;
+  /** O separador escolhido; `null` é o que fizer mais sentido (ver `Loja.separador`). */
+  separador: Separador | null;
+  /** O texto dos apontamentos a chegar do Claude. Depois do fim fica até se reler a aula, para não se voltar aos antigos. */
+  aChegar: { chave: Chave; texto: string } | null;
+  /** De que aula é o que está desenhado na página dos apontamentos. */
+  desenhada: string | null;
+  edicao: EstadoEdicao | null;
+  /** Como está o texto onde se está a escrever. */
+  formato: Formato;
+  /** A barra de procurar nos apontamentos, se está aberta. */
+  procuraNotas: ({ termo: string } & Procura) | null;
+  /** O que aconteceu aos apontamentos de uma aula. Ficam até se fecharem, mesmo que se saia dela. */
+  avisosNotas: { texto: string; aula: Aula }[];
   pesquisa: string;
   /** `null` enquanto se procura. */
   resultados: Resultado[] | null;
@@ -78,6 +103,9 @@ export interface Estado {
 
 const PARA_REVISTA = 5000;
 const PARA_PROCURAR = 250;
+const SEM_FORMATO: Formato = { negrito: false, italico: false, bloco: "p" };
+/** O que é de cada aula aberta, quando se passa para outra (ou para nenhuma). */
+const OUTRA_AULA = { aberta: null, erroDaAberta: null, destino: null, separador: null, aChegar: null, procuraNotas: null };
 
 /** Guardar o que é só comodidade; num sítio onde não se possa, não faz falta. */
 export const lembrar = {
@@ -96,6 +124,9 @@ export const lembrar = {
     }
   },
 };
+
+/** O Claude está a escrever os apontamentos desta aula. */
+export const aGerar = (j: Job | undefined): boolean => j?.estado === "aCorrer" && j.etapas.some((x) => x.etapa === "apontamentos" && x.fase === "emCurso");
 
 export const ativo = (j: Job): boolean => j.estado === "emEspera" || j.estado === "aCorrer" || j.estado === "pausado";
 
@@ -126,7 +157,7 @@ export function umDeCadaVez(f: () => Promise<void>): () => Promise<void> {
 export class Loja {
   e: Estado = {
     pronto: false, erro: null, arranque: null, cursos: [], curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" },
-    selecao: null, aberta: null, erroDaAberta: null, destino: null, pesquisa: "", resultados: null,
+    selecao: null, ...OUTRA_AULA, desenhada: null, edicao: null, formato: SEM_FORMATO, avisosNotas: [], pesquisa: "", resultados: null,
     fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: false, escolha: null, revista: null, falha: null,
   };
   private relogioRevista?: ReturnType<typeof setTimeout>;
@@ -137,6 +168,14 @@ export class Loja {
   /** Sobe quando se muda aqui o que uma leitura a caminho ainda não viu (uma aula marcada, outro curso). */
   private mudancas = 0;
   private porVerificar = false;
+  readonly notas = new Notas();
+  private edicao: Edicao | null = null;
+  /** O que falta fazer na página quando a aula pedida lá estiver. */
+  private sitio: { chave: Chave; sitio: Sitio } | null = null;
+  /** Para onde se quer ir, à espera de se gravar o que se está a editar. O último pedido conta. */
+  private saida: (() => void) | null = null;
+  private aFechar = false;
+  private pedidos = 0;
   /** O Recap perguntou se pode fechar e ainda não sabe que a pergunta está à vista (ver `app.ts`). */
   fechoPorConfirmar = false;
 
@@ -144,7 +183,21 @@ export class Loja {
     readonly api: Api,
     private readonly mudou: () => void,
     readonly agora: () => Date,
-  ) {}
+  ) {
+    const n = this.notas;
+    n.em("desenhada", (desenhada) => {
+      if (desenhada !== this.e.desenhada) this.mudar({ desenhada });
+      this.irAoSitio();
+    });
+    n.em("alterado", () => this.edicao?.alterou());
+    n.em("saiu", () => void this.edicao?.gravar());
+    n.em("formato", (formato) => this.e.edicao && this.mudar({ formato }));
+    n.em("procura", (p) => this.e.procuraNotas && this.mudar({ procuraNotas: { ...this.e.procuraNotas, ...p } }));
+    n.em("ligacao", (url) => void this.tentar(() => this.api.abrirLigacao(url)));
+    // A editar, carregar num momento ou numa secção é só pôr lá o cursor.
+    n.em("timestamp", (tempo) => this.e.selecao && !this.e.edicao && this.abrirAula(this.e.selecao, { tempo }));
+    n.em("seccao", (seccao) => this.e.selecao && !this.e.edicao && this.abrirAula(this.e.selecao, { seccao }));
+  }
 
   mudar(m: Partial<Estado>): void {
     this.e = { ...this.e, ...m };
@@ -161,10 +214,12 @@ export class Loja {
       ouvir(this.api.ouvir("pasta-mudou", () => void this.reler())),
       ouvir(this.api.ouvir("videos", (v) => this.receberVideos(v))),
       ouvir(this.api.ouvir("arrasto", (arrasto) => this.mudar({ arrasto }))),
-      ouvir(this.api.ouvir("fecho-pedido", (m) => this.perguntarSeFecha(m))),
+      ouvir(this.api.ouvir("fecho-pedido", (m) => void this.perguntarSeFecha(m))),
     ]);
     try {
-      this.mudar({ arranque: await this.api.arranque(), curso: lembrar.ler("curso") ?? "" });
+      const arranque = await this.api.arranque();
+      this.mudar({ arranque, curso: lembrar.ler("curso") ?? "" });
+      if (arranque.cores) this.notas.cores(arranque.cores);
     } catch (e) {
       this.mudar({ erro: erroUi(e) });
     }
@@ -176,6 +231,8 @@ export class Loja {
     this.deixarDeOuvir.forEach((f) => f());
     clearTimeout(this.relogioRevista);
     clearTimeout(this.relogioProcura);
+    this.edicao?.abandonar();
+    this.notas.desligar();
   }
 
   // MARK: Os cursos e as cadeiras
@@ -200,7 +257,9 @@ export class Loja {
         this.mudar({ erro, pronto: true });
         // Sem a pasta, a lista de há pouco não serve para nada: cada aula dava um erro. Volta toda quando ela voltar.
         if (erro.codigo === "semPasta") {
-          this.mudar({ cadeiras: null, selecao: null, aberta: null, erroDaAberta: null, destino: null, filtro: { tipo: "inicio" }, pesquisa: "", resultados: null, revista: null });
+          // O que se está a editar fica à vista, e grava-se quando ela voltar.
+          const aula = this.e.edicao ? {} : { selecao: null, ...OUTRA_AULA };
+          this.mudar({ cadeiras: null, ...aula, filtro: { tipo: "inicio" }, pesquisa: "", resultados: null, revista: null });
         }
         return;
       }
@@ -222,15 +281,18 @@ export class Loja {
   private acertarSelecao(): void {
     const { filtro, selecao } = this.e;
     if (filtro.tipo === "cadeira" && !this.cadeiraDe(filtro.chave)) this.mudar({ filtro: { tipo: "todas" } });
-    if (selecao && !this.aulaDe(selecao) && !this.jobDe(selecao)) this.mudar({ selecao: null, aberta: null, erroDaAberta: null });
+    // Com uma edição aberta, nem que a aula desapareça se larga o que se escreveu.
+    if (selecao && !this.e.edicao && !this.aulaDe(selecao) && !this.jobDe(selecao)) this.mudar({ selecao: null, ...OUTRA_AULA });
   }
 
-  async abrirCurso(id: string): Promise<void> {
+  abrirCurso(id: string): void {
     if (id === this.e.curso) return;
-    this.mudancas++;
-    lembrar.por("curso", id);
-    this.mudar({ curso: id, cadeiras: null, semestre: null, filtro: { tipo: "inicio" }, selecao: null, aberta: null, pesquisa: "", resultados: null });
-    await this.reler();
+    this.sair(() => {
+      this.mudancas++;
+      lembrar.por("curso", id);
+      this.mudar({ curso: id, cadeiras: null, semestre: null, filtro: { tipo: "inicio" }, selecao: null, ...OUTRA_AULA, pesquisa: "", resultados: null });
+      void this.reler();
+    });
   }
 
   todas(): Cadeira[] {
@@ -273,25 +335,34 @@ export class Loja {
 
   filtrar(filtro: Filtro): void {
     // "Início" fecha a aula aberta.
-    this.mudar({ filtro, ...(filtro.tipo === "inicio" ? { selecao: null, aberta: null, erroDaAberta: null } : {}) });
+    if (filtro.tipo === "inicio") this.sair(() => this.mudar({ filtro, selecao: null, ...OUTRA_AULA }));
+    else this.mudar({ filtro });
   }
 
   // MARK: A aula aberta
 
-  abrirAula(chave: Chave, tempo?: number): void {
+  abrirAula(chave: Chave, sitio?: Sitio): void {
+    if (chave === this.e.selecao) this.irPara(chave, sitio);
+    else this.sair(() => this.irPara(chave, sitio));
+  }
+
+  private irPara(chave: Chave, sitio: Sitio = {}): void {
     const aula = this.aulaDe(chave);
-    const destino = tempo === undefined ? null : { chave, tempo };
     const mesma = chave === this.e.selecao;
+    const destino = sitio.tempo === undefined ? null : { chave, tempo: sitio.tempo, vez: ++this.pedidos };
+    const naPagina = !!(sitio.termos || sitio.seccao);
+    this.sitio = naPagina ? { chave, sitio } : null;
     const { filtro } = this.e;
     // Uma aula aberta pela procura, ou pela fila, traz o semestre dela e sai do Início.
     const cadeira = aula && this.todas().find((c) => c.aulas.includes(aula));
     this.mudar({
-      selecao: chave, destino, ...(mesma ? {} : { aberta: null, erroDaAberta: null }),
+      selecao: chave, ...(mesma ? {} : OUTRA_AULA), ...(destino ? { destino, separador: "transcricao" as const } : {}), ...(naPagina ? { separador: "apontamentos" as const } : {}),
       ...(cadeira ? { semestre: chaveDoSemestre(cadeira.semestre) } : {}),
       // Outra cadeira escolhida deixava a aula aberta fora da lista.
       ...(filtro.tipo === "inicio" || (filtro.tipo === "cadeira" && cadeira && cadeira.chave !== filtro.chave) ? { filtro: { tipo: "todas" } as Filtro } : {}),
     });
     if (!mesma) void this.lerAula(chave);
+    else this.irAoSitio();
     void this.lerFila();
   }
 
@@ -302,10 +373,232 @@ export class Loja {
     const vez = ++this.vez.aula;
     try {
       const aberta = await this.api.aula(pasta);
-      if (vez === this.vez.aula && this.e.selecao === chave) this.mudar({ aberta, erroDaAberta: null });
+      if (vez !== this.vez.aula || this.e.selecao !== chave) return;
+      // O que chegou do Claude já está nos apontamentos relidos (ou ficou pelo caminho).
+      this.mudar({ aberta, erroDaAberta: null, ...(aGerar(this.jobDe(chave)) ? {} : { aChegar: null }) });
     } catch (e) {
-      if (vez === this.vez.aula && this.e.selecao === chave) this.mudar({ aberta: null, erroDaAberta: erroUi(e).mensagem });
+      // A editar, o que está à vista não depende disto.
+      if (vez === this.vez.aula && this.e.selecao === chave && !this.e.edicao) this.mudar({ aberta: null, erroDaAberta: erroUi(e).mensagem });
     }
+  }
+
+  // MARK: Os apontamentos
+
+  /** O separador à vista. Sem se escolher nenhum, os apontamentos se os houver (ou estiverem a chegar), senão a transcrição. */
+  separador(): Separador {
+    const { separador, selecao, edicao, aChegar } = this.e;
+    if (separador) return separador;
+    const temNotas = !!edicao || !!aChegar || (selecao && (this.aulaDe(selecao)?.temApontamentos || aGerar(this.jobDe(selecao))));
+    return temNotas ? "apontamentos" : "transcricao";
+  }
+
+  escolherSeparador(separador: Separador): void {
+    void this.edicao?.gravar();
+    this.mudar({ separador });
+  }
+
+  /** Os apontamentos da aula aberta, para a página: os que estão a chegar ou os guardados. */
+  notasAMostrar(): { md: string; emStreaming: boolean } | null {
+    const { selecao, aberta, aChegar } = this.e;
+    if (!selecao) return null;
+    if (aChegar?.chave === selecao) return { md: aChegar.texto, emStreaming: aGerar(this.jobDe(selecao)) };
+    return aberta?.apontamentos ? { md: aberta.apontamentos.texto, emStreaming: false } : null;
+  }
+
+  /** A página dos apontamentos está no ecrã, e já com os desta aula. */
+  notasAVista(): boolean {
+    const { selecao, edicao, desenhada } = this.e;
+    return !!selecao && this.separador() === "apontamentos" && desenhada === selecao && (!!edicao || !!this.notasAMostrar());
+  }
+
+  /** Corre a cada desenho da janela: põe na página o que lá deve estar. A editar, é ela que manda. */
+  acertarNotas(): void {
+    const { selecao, edicao, aberta } = this.e;
+    const n = this.notasAMostrar();
+    if (!selecao || !n || edicao) return;
+    this.notas.mostrar(n.md, aberta?.imagens ?? "", { emStreaming: n.emStreaming, documento: selecao });
+    // Se a página ainda tinha esta aula, não há desenho nenhum a acabar.
+    this.irAoSitio();
+  }
+
+  /** O Windows passou de claro para escuro: o resto muda sozinho, mas os esquemas têm as cores escritas no desenho. */
+  mudouTema(): void {
+    if (this.e.edicao || !this.notasAMostrar()?.md.includes("```mermaid")) return;
+    this.notas.recarregar();
+  }
+
+  /** O texto ou a secção que se pediu, quando a página já tiver a aula. */
+  private irAoSitio(): void {
+    const { selecao, desenhada, aberta } = this.e;
+    const pedido = this.sitio;
+    if (!pedido || pedido.chave !== selecao || desenhada !== selecao) return;
+    this.sitio = null;
+    const { termos, seccao } = pedido.sitio;
+    if (termos) return this.procurarNasNotas(termos);
+    if (!seccao) return;
+    const n = resolver(seccao, seccoes(aberta?.apontamentos?.texto ?? ""));
+    if (n !== null) this.notas.irParaSeccao(n);
+    // Os apontamentos foram refeitos depois do link: procura-se o texto dele.
+    else if (seccao.texto.trim()) this.procurarNasNotas([seccao.texto.trim()]);
+  }
+
+  podeProcurarNasNotas(): boolean {
+    return !!this.e.selecao && (!!this.e.edicao || this.notasAMostrar()?.emStreaming === false);
+  }
+
+  abrirProcuraNasNotas(): void {
+    this.mudar({ separador: "apontamentos", procuraNotas: this.e.procuraNotas ?? { termo: "", total: 0, atual: -1 } });
+  }
+
+  /** Com vários, o primeiro que existir na página. */
+  procurarNasNotas(termos: string | string[]): void {
+    const [termo] = [termos].flat();
+    this.mudar({ procuraNotas: { total: 0, atual: -1, ...this.e.procuraNotas, termo } });
+    this.notas.procurar(termos).then(
+      (r) => this.e.procuraNotas?.termo === termo && this.mudar({ procuraNotas: r }),
+      () => undefined,
+    );
+  }
+
+  fecharProcuraNasNotas(): void {
+    if (!this.e.procuraNotas) return;
+    this.mudar({ procuraNotas: null });
+    this.notas.limparProcura();
+  }
+
+  // MARK: Editar
+
+  /** Porque é que agora não se podem editar, ou `null`. */
+  porqueNaoEdita(): string | null {
+    const { selecao } = this.e;
+    return selecao && aGerar(this.jobDe(selecao)) ? "Os apontamentos desta aula estão a ser gerados. Podes editá-los quando acabarem." : null;
+  }
+
+  async comecarEdicao(): Promise<void> {
+    const { selecao, aberta, aChegar, desenhada } = this.e;
+    const aula = selecao && this.aulaDe(selecao);
+    // Só com a página já a mostrar o que se leu: é disso que a edição parte.
+    if (!aula || !aberta?.apontamentos || aChegar || this.edicao || desenhada !== selecao || this.porqueNaoEdita()) return;
+    const edicao = new Edicao(aula, aberta.apontamentos, this.api, this.notas, {
+      mudou: (estado) => this.edicao === edicao && this.mudar({ edicao: estado }),
+      conflito: (ficheiro) =>
+        this.avisarDasNotas(aula, `Os apontamentos de "${aula.titulo}" foram mudados noutro sítio enquanto os editavas. Ficou o que escreveste; a outra versão está na pasta da aula, em ${ficheiro}.`),
+      agora: this.agora,
+    });
+    this.edicao = edicao;
+    this.mudar({ edicao: edicao.estado, separador: "apontamentos", formato: SEM_FORMATO });
+    try {
+      await edicao.comecar();
+      void this.tentar(() => this.api.aEditar(true));
+      this.notas.focar();
+    } catch (e) {
+      edicao.abandonar();
+      this.acabouEdicao(edicao);
+      this.mudar({ falha: `Não foi possível começar a editar. ${erroUi(e).mensagem}` });
+    }
+  }
+
+  private avisarDasNotas(aula: Aula, texto: string): void {
+    this.mudar({ avisosNotas: [...this.e.avisosNotas, { aula, texto }] });
+  }
+
+  /** "Concluído". Se não se consegue gravar, continua-se a editar, com o erro à vista. */
+  async concluirEdicao(): Promise<boolean> {
+    const { edicao } = this;
+    if (!edicao || !(await this.tentarTerminar(edicao))) return false;
+    this.acabouEdicao(edicao);
+    return true;
+  }
+
+  private tentarTerminar(edicao: Edicao): Promise<boolean> {
+    return edicao.terminar().catch((e) => {
+      this.mudar({ edicao: { ...edicao.estado, erro: erroUi(e).mensagem } });
+      return false;
+    });
+  }
+
+  descartarEdicao(): void {
+    const { edicao } = this;
+    if (!edicao) return;
+    const fazer = async () => {
+      if (await edicao.descartar().catch(() => false)) this.acabouEdicao(edicao);
+    };
+    if (!edicao.mudouAlgo) return void fazer();
+    this.abrirFolha({
+      tipo: "confirmar",
+      titulo: "Descartar as alterações desta edição?",
+      paragrafos: ["Os apontamentos voltam ao que eram quando carregaste em \"Editar\"."],
+      sim: "Descartar",
+      nao: "Cancelar",
+      aoSim: () => void fazer(),
+    });
+  }
+
+  /** A edição já acabou: fica à vista o que está no disco, e relê-se a aula. */
+  private acabouEdicao(edicao: Edicao): void {
+    if (this.edicao !== edicao) return;
+    this.edicao = null;
+    this.notas.esquecer();
+    const { aberta } = this.e;
+    this.mudar({
+      edicao: null,
+      aberta: aberta && { ...aberta, apontamentos: edicao.guardados, edicoesManuais: aberta.edicoesManuais || edicao.registada },
+    });
+    void this.tentar(() => this.api.aEditar(false));
+    if (this.e.selecao) void this.lerAula(this.e.selecao);
+    this.acertarSelecao();
+  }
+
+  /** Um comando da barra de formatação. Quem usa o teclado na barra fica nela. */
+  async formatar(nome: string, valor?: string, ficar = false): Promise<void> {
+    const daqui = ficar ? (document.activeElement as HTMLElement | null) : null;
+    if (!ficar) this.notas.focar();
+    await this.notas.comando(nome, valor).catch(() => undefined);
+    daqui?.focus();
+  }
+
+  /** A janela perdeu o foco, ou escondeu-se. */
+  gravarEdicao(): void {
+    void this.edicao?.gravar();
+  }
+
+  /** Antes de largar a aula aberta: com uma edição a meio, grava-se primeiro, e se não der pergunta-se. */
+  private sair(depois: () => void): void {
+    // A página é a mesma para todas as aulas: o que está realçado sai com esta.
+    this.fecharProcuraNasNotas();
+    const { edicao } = this;
+    if (!edicao) return depois();
+    const aEspera = this.saida !== null;
+    this.saida = depois;
+    if (aEspera) return;
+    void this.tentarTerminar(edicao).then((feito) => {
+      const f = this.saida;
+      this.saida = null;
+      if (feito) {
+        this.acabouEdicao(edicao);
+        return f?.();
+      }
+      this.perguntarSePerde(edicao, "Sair e perder", () => {
+        edicao.abandonar();
+        this.acabouEdicao(edicao);
+        f?.();
+      });
+    });
+  }
+
+  private perguntarSePerde(edicao: Edicao, sim: string, aoSim: () => void, fecho?: { motivo: MotivoFecho; aoNao: () => void }): void {
+    const pergunta: FolhaConfirmar = {
+      tipo: "confirmar",
+      titulo: "O que escreveste não ficou guardado",
+      paragrafos: [edicao.estado.erro ?? "Não foi possível guardar os apontamentos.", "Se saíres agora, perdes o que falta guardar. Se ficares, o Recap continua a tentar."],
+      sim,
+      nao: "Ficar aqui",
+      aoSim,
+      aoNao: fecho?.aoNao,
+      fecho: fecho?.motivo,
+    };
+    if (fecho) this.abrirFecho(pergunta);
+    else this.abrirFolha(pergunta);
   }
 
   /** Uma ação que pode falhar: o erro aparece por baixo da janela, e nada do que está à vista se perde. */
@@ -349,7 +642,12 @@ export class Loja {
 
   gerar(aula: Aula): void {
     const { aberta } = this.e;
-    const fazer = () => void this.tentar(() => this.api.gerarApontamentos(aula.pasta));
+    if (this.edicao) return;
+    const fazer = () => {
+      // É lá que o texto aparece.
+      this.mudar({ separador: "apontamentos" });
+      void this.tentar(() => this.api.gerarApontamentos(aula.pasta));
+    };
     const paragrafos: string[] = [];
     if (aula.temApontamentos) {
       paragrafos.push("Os apontamentos atuais são substituídos e ficam guardados em apontamentos.anterior.md. A transcrição e os slides são reutilizados.");
@@ -398,7 +696,10 @@ export class Loja {
     try {
       const aberta = this.e.selecao;
       const fila = await this.api.filaEstado(aberta && this.pastaDe(aberta));
-      this.mudar({ fila });
+      const aqui = this.e.selecao ? fila.jobs.find((j) => j.chave === this.e.selecao) : undefined;
+      // No fim, o que chegou fica à vista até se reler a aula.
+      this.mudar({ fila, ...(aqui?.estado === "aCorrer" && aqui.texto ? { aChegar: { chave: aqui.chave, texto: aqui.texto } } : {}) });
+      void this.largarParaGerar();
     } catch {
       // A app está a fechar: fica o que estava.
       return;
@@ -408,6 +709,14 @@ export class Loja {
     if (parou) void this.reler();
     else this.acertarSelecao();
   });
+
+  /** A fila começou a gerar os apontamentos que se estão a editar: grava-se e fecha-se a edição, para não haver dois textos. */
+  private async largarParaGerar(): Promise<void> {
+    const { edicao } = this;
+    if (!edicao || !aGerar(this.jobDe(edicao.estado.aula.chave)) || !(await this.concluirEdicao())) return;
+    const { aula } = edicao.estado;
+    this.avisarDasNotas(aula, `O Recap começou a gerar de novo os apontamentos de "${aula.titulo}" e a edição fechou-se. O que escreveste está guardado: quando os novos chegarem, fica em apontamentos.anterior.md.`);
+  }
 
   /** "Fechar" num trabalho parado. Se ele guarda o que o disco não deixou gravar, pergunta-se: perde-se com ele. */
   fecharTrabalho(j: Job): void {
@@ -446,14 +755,32 @@ export class Loja {
     this.mudarFolha("importar", { erro: null, ...m });
   }
 
-  private perguntarSeFecha(motivo: MotivoFecho): void {
-    this.fechoPorConfirmar = true;
-    const aberta = this.e.folhas.find((f) => f.tipo === "confirmar" && f.fecho);
-    // Já lá está: desenhar outra vez chega para o Recap saber que se vê.
-    if (aberta?.tipo === "confirmar" && aberta.fecho === motivo) return this.mudou();
+  private async perguntarSeFecha(motivo: MotivoFecho): Promise<void> {
     const responder = (sim: boolean) => () => void this.tentar(() => this.api.fechar(sim));
+    const { edicao } = this;
+    if (edicao) {
+      // O Recap fica a saber que a página está a tratar do assunto.
+      void this.tentar(() => this.api.fechoVisto());
+      if (this.aFechar) return;
+      this.aFechar = true;
+      const jaAvisados = this.e.avisosNotas.length;
+      // Se é só isto que falta, a edição acaba: não se escreve mais nada enquanto a janela fecha.
+      const guardado = motivo === "aEditar" ? await this.tentarTerminar(edicao) : await edicao.gravarComPrazo();
+      this.aFechar = false;
+      if (!guardado) return this.perguntarSePerde(edicao, "Fechar e perder", responder(true), { motivo, aoNao: responder(false) });
+      if (motivo === "aEditar") this.acabouEdicao(edicao);
+      // Um conflito que só agora se viu: fechada a janela, ninguém o dizia.
+      const conflitos = this.e.avisosNotas.slice(jaAvisados).map((a) => a.texto);
+      if (motivo === "aEditar" && conflitos.length) {
+        return this.abrirFecho({
+          tipo: "confirmar", fecho: motivo, titulo: "Ficaram duas versões dos apontamentos", paragrafos: conflitos, sim: "Fechar o Recap", nao: "Ficar aqui",
+          aoSim: responder(true), aoNao: responder(false),
+        });
+      }
+    }
+    if (motivo === "aEditar") return responder(true)();
     const aProcessar = motivo === "aProcessar";
-    const pergunta: Folha = {
+    this.abrirFecho({
       tipo: "confirmar",
       fecho: motivo,
       titulo: aProcessar ? "Há uma aula a ser processada" : "Há trabalho feito por guardar",
@@ -464,7 +791,15 @@ export class Loja {
       nao: "Ficar aqui",
       aoSim: responder(true),
       aoNao: responder(false),
-    };
+    });
+  }
+
+  /** A pergunta de fechar: uma só, e o Recap tem de saber que se vê (ver `app.ts`). */
+  private abrirFecho(pergunta: FolhaConfirmar): void {
+    this.fechoPorConfirmar = true;
+    const aberta = this.e.folhas.find((f) => f.tipo === "confirmar" && f.fecho);
+    // Já lá está: desenhar outra vez chega.
+    if (aberta?.tipo === "confirmar" && aberta.fecho === pergunta.fecho && aberta.titulo === pergunta.titulo) return this.mudou();
     if (aberta) this.mudar({ folhas: this.e.folhas.map((f) => (f === aberta ? pergunta : f)) });
     else this.abrirFolha(pergunta);
   }

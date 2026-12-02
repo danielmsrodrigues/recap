@@ -1,7 +1,7 @@
 // Tudo o que a interface pede ao Recap: uma função por comando. Na app é o Tauri; num browser (`npm run dev`), o simulado.
 
 import type {
-  Arranque, AulaAberta, Cadeiras, Caminho, Curso, ErroUi, EstadoFila, Importada, MotivoFecho, PedidoAula, PedidoImportar, Preparacao,
+  Arranque, AulaAberta, Cadeiras, Caminho, Curso, ErroUi, EstadoFila, Guardados, Importada, MotivoFecho, PedidoAula, PedidoGuardar, PedidoImportar, Preparacao,
   Resultado, Videos,
 } from "./tipos";
 
@@ -26,6 +26,11 @@ export interface Api {
   atualizar(): Promise<void>;
   aula(pasta: Caminho): Promise<AulaAberta>;
   marcarRevista(aula: Caminho, revista: boolean): Promise<void>;
+  guardarApontamentos(pedido: PedidoGuardar): Promise<Guardados>;
+  /** Enquanto se edita, fechar a janela passa primeiro pela página (`fecho-pedido`), para ela gravar. */
+  aEditar(sim: boolean): Promise<void>;
+  /** Abre um endereço http(s) no browser. */
+  abrirLigacao(url: string): Promise<void>;
   mostrarPasta(pasta: Caminho): Promise<void>;
   procurar(curso: string, termo: string): Promise<Resultado[]>;
 
@@ -74,6 +79,9 @@ async function apiTauri(): Promise<Api> {
     atualizar: () => invoke("atualizar"),
     aula: (pasta) => invoke("aula", { pasta }),
     marcarRevista: (aula, revista) => invoke("marcar_revista", { aula, revista }),
+    guardarApontamentos: (pedido) => invoke("guardar_apontamentos", { pedido }),
+    aEditar: (sim) => invoke("a_editar", { sim }),
+    abrirLigacao: (url) => invoke("abrir_ligacao", { url }),
     mostrarPasta: (pasta) => invoke("mostrar_pasta", { pasta }),
     procurar: (curso, termo) => invoke("procurar", { curso, termo }),
     criarAula: (pedido) => invoke("criar_aula", { pedido }),
