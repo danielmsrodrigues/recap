@@ -14,6 +14,7 @@ use nucleo::transcricao::{
 use std::ffi::OsStr;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use windows::core::{Error, Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Media::MediaFoundation::*;
@@ -50,8 +51,21 @@ const WIN32_ERROS: [(u32, &str); 5] = [
     (33, "O ficheiro está bloqueado por outra aplicação. Fecha-a e tenta outra vez."),
 ];
 
-fn hr_win32(codigo: u32) -> HRESULT {
-    HRESULT((0x8007_0000_u32 | codigo) as i32)
+/// O código do Windows dentro de um HRESULT, venha ele do Win32 (`0x8007…`) ou dos fluxos COM (`0x8003…`, os
+/// `STG_E_…`, que usam os mesmos números para ficheiro inexistente, sem permissão, em uso e bloqueado).
+fn codigo_win32(c: HRESULT) -> Option<u32> {
+    let c = c.0 as u32;
+    matches!(c >> 16, 0x8007 | 0x8003).then_some(c & 0xFFFF)
+}
+
+/// O ficheiro está aberto por outra aplicação (partilha ou bloqueio)?
+fn em_uso(c: HRESULT) -> bool {
+    matches!(codigo_win32(c), Some(32 | 33))
+}
+
+/// Falta um descodificador ou um leitor do contentor (ou é o que o Media Foundation diz).
+fn sem_codec(c: HRESULT) -> bool {
+    c == MF_E_TOPO_CODEC_NOT_FOUND || c == MF_E_UNSUPPORTED_BYTESTREAM_TYPE
 }
 
 // ---------------------------------------------------------------------------
@@ -129,9 +143,21 @@ fn hex(e: &Error) -> String {
     format!("{} (0x{:08X})", e.message().trim(), e.code().0 as u32)
 }
 
-/// Abre o ficheiro com só a primeira faixa de áudio selecionada. Devolve o leitor, o fluxo (se foi preciso),
-/// o índice da faixa e o seu subtipo.
-fn abrir_leitor(caminho: &Path) -> Result<(IMFSourceReader, Option<IMFByteStream>, u32, GUID), ErroAudio> {
+/// O leitor, o fluxo (se foi preciso), o índice da faixa de áudio e o seu subtipo.
+type LeitorAberto = (IMFSourceReader, Option<IMFByteStream>, u32, GUID);
+
+/// Abre o ficheiro com só a primeira faixa de áudio selecionada.
+///
+/// Um vídeo ainda a ser gravado ou copiado pode estar incompleto, e o Media Foundation diz então que não conhece
+/// o formato, ou outra coisa qualquer. Se não abre e alguém o tem aberto para escrita, é isso que se diz.
+fn abrir_leitor(caminho: &Path) -> Result<LeitorAberto, ErroAudio> {
+    tentar_abrir_leitor(caminho).map_err(|e| match aberto_para_escrita(caminho) {
+        Some(uso) => classificar(&uso, &nome_do_formato(caminho)),
+        None => e,
+    })
+}
+
+fn tentar_abrir_leitor(caminho: &Path) -> Result<LeitorAberto, ErroAudio> {
     let formato = nome_do_formato(caminho);
     let (leitor, fluxo) = criar_leitor(caminho).map_err(|e| classificar(&e, &formato))?;
     // Só o áudio: nenhum fotograma é descodificado.
@@ -148,10 +174,10 @@ fn abrir_leitor(caminho: &Path) -> Result<(IMFSourceReader, Option<IMFByteStream
 /// dizer que havia descodificador e recusou o formato pedido, o que é outro problema (`NaoLido`, com o código).
 fn classificar(e: &Error, codec: &str) -> ErroAudio {
     let c = e.code();
-    if c == MF_E_TOPO_CODEC_NOT_FOUND || c == MF_E_UNSUPPORTED_BYTESTREAM_TYPE {
+    if sem_codec(c) {
         return ErroAudio::CodecEmFalta(codec.to_string());
     }
-    if let Some((_, m)) = WIN32_ERROS.iter().find(|(n, _)| hr_win32(*n) == c) {
+    if let Some((_, m)) = WIN32_ERROS.iter().find(|(n, _)| codigo_win32(c) == Some(*n)) {
         return ErroAudio::NaoLido((*m).to_string());
     }
     ErroAudio::NaoLido(hex(e))
@@ -508,22 +534,61 @@ fn juntar(saida: &mut Vec<f32>, cursor: &mut i64, primeira: i64, fim: i64, inici
 }
 
 /// Cria o leitor: por URL com um caminho normal; por um fluxo de ficheiro (que também abre ficheiros em uso
-/// e caminhos compridos) quando o caminho passa do MAX_PATH ou o ficheiro está bloqueado.
+/// e caminhos compridos) quando o caminho passa do MAX_PATH ou o ficheiro pode estar em uso.
+///
+/// Com o ficheiro aberto para escrita por outra aplicação, a abertura por URL nem sempre falha com "em uso":
+/// também pode dizer que o formato não é suportado. Por isso, nenhum "falta o codec" por URL é definitivo.
 fn criar_leitor(caminho: &Path) -> Result<(IMFSourceReader, Option<IMFByteStream>), Error> {
-    let simples = sem_prefixo_longo(&caminho.to_string_lossy());
-    let url = largo(&simples);
-    if url.len() <= MAX_PATH {
-        // SAFETY: `url` termina em zero e vive até ao fim da chamada.
-        match unsafe { MFCreateSourceReaderFromURL(PCWSTR(url.as_ptr()), None::<&IMFAttributes>) } {
-            Ok(l) => return Ok((l, None)),
-            Err(e) if e.code() == hr_win32(32) || e.code() == hr_win32(33) => {} // em uso: tenta o fluxo
-            Err(e) => return Err(e),
-        }
+    let mut sem_codec_por_url: Option<Error> = None;
+    match leitor_por_url(caminho) {
+        Some(Ok(l)) => return Ok((l, None)),
+        Some(Err(e)) if sem_codec(e.code()) => sem_codec_por_url = Some(e),
+        Some(Err(e)) if !em_uso(e.code()) => return Err(e),
+        Some(Err(_)) | None => {}
     }
+    // Se nem o fluxo abre, é esse o erro que interessa (em uso, sem permissão…), não o do URL.
     let fluxo = fluxo_de_ficheiro(&absoluto_longo(caminho))?;
+    match leitor_do_fluxo(&fluxo) {
+        Ok(leitor) => Ok((leitor, Some(fluxo))),
+        Err(e) => Err(sem_codec_por_url.unwrap_or(e)),
+    }
+}
+
+/// `None` se o caminho for comprido demais para um URL do Media Foundation.
+fn leitor_por_url(caminho: &Path) -> Option<Result<IMFSourceReader, Error>> {
+    let url = largo(sem_prefixo_longo(&caminho.to_string_lossy()));
+    // SAFETY: `url` termina em zero e vive até ao fim da chamada.
+    (url.len() <= MAX_PATH).then(|| unsafe { MFCreateSourceReaderFromURL(PCWSTR(url.as_ptr()), None::<&IMFAttributes>) })
+}
+
+fn leitor_do_fluxo(fluxo: &IMFByteStream) -> Result<IMFSourceReader, Error> {
     // SAFETY: o fluxo é válido.
-    let leitor = unsafe { MFCreateSourceReaderFromByteStream(&fluxo, None::<&IMFAttributes>) }?;
-    Ok((leitor, Some(fluxo)))
+    unsafe { MFCreateSourceReaderFromByteStream(fluxo, None::<&IMFAttributes>) }
+}
+
+/// O erro de partilha, se outra aplicação tiver o ficheiro aberto para escrita: pede-se para ler sem deixar
+/// ninguém escrever, o que o Windows recusa enquanto houver um escritor. O ficheiro fecha-se logo.
+fn aberto_para_escrita(caminho: &Path) -> Option<Error> {
+    const PARTILHA_LER_E_APAGAR: u32 = 1 | 4; // FILE_SHARE_READ | FILE_SHARE_DELETE
+    let aberto = std::fs::OpenOptions::new().read(true).share_mode(PARTILHA_LER_E_APAGAR).open(absoluto_longo(caminho));
+    aberto.err().map(Error::from).filter(|e| em_uso(e.code()))
+}
+
+/// O que dá cada forma de abrir o ficheiro, com os códigos, para os testes explicarem uma falha.
+#[cfg(test)]
+pub fn diagnostico_da_abertura(caminho: &Path) -> String {
+    fn texto<T>(r: &Result<T, Error>) -> String {
+        r.as_ref().map_or_else(hex, |_| "abriu".to_string())
+    }
+    let _plataforma = match Plataforma::iniciar() {
+        Ok(p) => p,
+        Err(e) => return format!("Media Foundation não inicia: {e}"),
+    };
+    let url = leitor_por_url(caminho).map_or_else(|| "caminho comprido demais".to_string(), |r| texto(&r));
+    let fluxo = fluxo_de_ficheiro(&absoluto_longo(caminho));
+    let leitor = fluxo.as_ref().map_or_else(|_| "não se tentou".to_string(), |f| texto(&leitor_do_fluxo(f)));
+    let escritor = aberto_para_escrita(caminho).map_or_else(|| "não".to_string(), |e| hex(&e));
+    format!("por URL: {url}; abrir o fluxo: {}; leitor sobre o fluxo: {leitor}; aberto para escrita: {escritor}", texto(&fluxo))
 }
 
 /// Caminho absoluto com o prefixo `\\?\` (ou `\\?\UNC\`): um `C:\…` com mais de 260 caracteres, como o que

@@ -8,7 +8,7 @@
 #[path = "../src/plataforma/audio.rs"]
 mod audio;
 
-use audio::{sem_prefixo_longo, FonteMediaFoundation};
+use audio::{diagnostico_da_abertura, sem_prefixo_longo, FonteMediaFoundation};
 use nucleo::motor::{ErroMotor, Reconhecedor};
 use nucleo::transcricao::{transcrever, ErroAudio, FonteAudio, IdiomaAula};
 use nucleo::Segmento;
@@ -271,22 +271,52 @@ fn ficheiro_inexistente_e_pasta_dao_nao_lido() {
 
 #[test]
 fn ficheiro_aberto_por_outra_aplicacao_a_escrever_ainda_se_le() {
-    // Uma gravação em curso: o outro programa tem o ficheiro aberto para escrita, a partilhar leitura e escrita.
-    let pasta = Pasta::nova();
-    let wav = pasta.ficheiro("em gravação.wav");
-    escrever_wav(&wav, 44_100, 2, 0.0, 1.0);
-    let _escritor = OpenOptions::new().write(true).share_mode(7).open(&wav).unwrap();
-    let mut fonte = FonteMediaFoundation::abrir(&wav).expect("abrir um ficheiro em uso");
-    assert!(perto(rms(&fonte.ler(0.0, 1.0).unwrap()), NIVEL_TOM, 0.05));
+    // Uma cópia ou gravação em curso, com o áudio já no disco: o outro programa tem o ficheiro aberto para
+    // escrita e deixa os outros ler (1: só ler, o mais comum; 7: ler, escrever e apagar).
+    for partilha in [1, 7] {
+        let pasta = Pasta::nova();
+        let wav = pasta.ficheiro("em gravação.wav");
+        escrever_wav(&wav, 44_100, 2, 0.0, 1.0);
+        let _escritor = OpenOptions::new().write(true).share_mode(partilha).open(&wav).unwrap();
+        let mut fonte = FonteMediaFoundation::abrir(&wav)
+            .unwrap_or_else(|e| panic!("abrir um ficheiro em uso (partilha {partilha}): {e:?}; {}", diagnostico_da_abertura(&wav)));
+        let nivel = rms(&fonte.ler(0.0, 1.0).unwrap_or_else(|e| panic!("ler um ficheiro em uso (partilha {partilha}): {e:?}")));
+        assert!(perto(nivel, NIVEL_TOM, 0.05), "partilha {partilha}: nível {nivel}");
+    }
 }
 
 #[test]
-fn ficheiro_bloqueado_em_exclusivo_da_nao_lido() {
+fn gravacao_incompleta_ainda_em_uso_diz_que_esta_em_uso_e_nao_que_falta_o_codec() {
+    // Um MP4 a meio da gravação: o índice (`moov`) só se escreve no fim, e até lá nenhum leitor o abre.
+    let pasta = Pasta::nova();
+    let mp4 = pasta.ficheiro("aula a gravar.mp4");
+    let mut escritor = OpenOptions::new().write(true).create_new(true).share_mode(1).open(&mp4).unwrap();
+    escritor.write_all(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41").unwrap();
+    escritor.write_all(b"\x00\x00\x00\x00mdat").unwrap();
+    escritor.write_all(&[0x21; 100_000]).unwrap();
+
+    match FonteMediaFoundation::abrir(&mp4) {
+        Err(ErroAudio::NaoLido(m)) if m.contains("a ser usado por outra aplicação") => {}
+        Err(outro) => panic!("esperava 'em uso', veio {outro:?}; {}", diagnostico_da_abertura(&mp4)),
+        Ok(_) => panic!("um MP4 sem índice não devia abrir; {}", diagnostico_da_abertura(&mp4)),
+    }
+    // Fechado o escritor, o ficheiro continua estragado, mas já não está em uso.
+    drop(escritor);
+    let erro = FonteMediaFoundation::abrir(&mp4).err().expect("um MP4 sem índice não devia abrir");
+    assert!(!erro.to_string().contains("a ser usado"), "{erro:?}; {}", diagnostico_da_abertura(&mp4));
+}
+
+#[test]
+fn ficheiro_bloqueado_em_exclusivo_diz_que_esta_em_uso() {
     let pasta = Pasta::nova();
     let wav = pasta.ficheiro("bloqueado.wav");
     escrever_wav(&wav, 44_100, 2, 0.0, 1.0);
     let _exclusivo = OpenOptions::new().read(true).write(true).share_mode(0).open(&wav).unwrap();
-    assert!(matches!(FonteMediaFoundation::abrir(&wav), Err(ErroAudio::NaoLido(_))));
+    match FonteMediaFoundation::abrir(&wav) {
+        Err(ErroAudio::NaoLido(m)) if m.contains("a ser usado por outra aplicação") => {}
+        Err(outro) => panic!("esperava 'em uso', veio {outro:?}; {}", diagnostico_da_abertura(&wav)),
+        Ok(_) => panic!("um ficheiro em exclusivo não devia abrir"),
+    }
 }
 
 #[test]
