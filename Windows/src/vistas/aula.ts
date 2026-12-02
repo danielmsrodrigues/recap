@@ -4,6 +4,7 @@
 
 import { botao, botaoIcone, vazio } from "../componentes/comuns";
 import { icone, pilulaPdf } from "../componentes/icones";
+import { menu } from "../componentes/menu";
 import { separadores } from "../componentes/separadores";
 import { dataComAno, duracao } from "../datas";
 import { h, type Filho, type No } from "../dom";
@@ -11,7 +12,7 @@ import { ativo, type Loja, type Separador } from "../estado";
 import type { Aula, AulaAberta, Job } from "../tipos";
 import { barrasDasNotas, semNotas } from "./apontamentos";
 import { botaoDoEstudo } from "./estudo";
-import { menuExportar } from "./exportar";
+import { itensDeExportar, menuExportar } from "./exportar";
 import { cartaoDoTrabalho } from "./fila";
 import { materiais } from "./materiais";
 import { transcricao } from "./transcricao";
@@ -67,6 +68,10 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
   const pede = aula.temApontamentos || !!aberta?.gerar.aviso;
   const gerar = (aula.temApontamentos ? "Gerar de novo" : "Gerar apontamentos") + (pede ? "…" : "");
   const naoPode = aberta !== null && !aberta.gerar.pode;
+  const naoGera = ocupada || !!edicao || !aberta?.transcricao || naoPode;
+  const abrirPasta = () => void loja.tentar(() => loja.api.mostrarPasta(aula.pasta));
+  // Com apontamentos são seis botões: numa coluna estreita, os que se usam menos passam para um menu (ver `.so-com-largura`).
+  const recolhe = aula.temApontamentos;
   return h(
     "header",
     { classe: "cabecalho" },
@@ -77,7 +82,7 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
       { classe: "acoes" },
       (aberta?.transcricao || aula.temApontamentos) &&
         botao(gerar, {
-          tipo: aula.temApontamentos ? "normal" : "principal", icone: "centelha", inativo: ocupada || !!edicao || !aberta?.transcricao || naoPode, ao: () => loja.gerar(aula),
+          tipo: aula.temApontamentos ? "normal" : "principal", icone: "centelha", inativo: naoGera, classe: recolhe ? "so-com-largura" : "", ao: () => loja.gerar(aula),
           props: { "aria-describedby": naoPode ? "porque-nao" : undefined },
         }),
       aberta?.apontamentos && !edicao &&
@@ -90,9 +95,19 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
           icone: "visto", classe: aula.revista ? "revista" : "", ao: () => void loja.marcarRevista(aula, !aula.revista),
           props: { "aria-pressed": String(aula.revista), title: aula.revista ? "Revista: carregar volta a pô-la por rever" : undefined },
         }),
-      botaoDoEstudo(loja),
-      menuExportar(loja, aula),
-      botaoIcone("pasta", "Abrir pasta", () => void loja.tentar(() => loja.api.mostrarPasta(aula.pasta))),
+      // Juntos, para nunca ficar um sozinho numa linha.
+      h(
+        "div",
+        { classe: "par" },
+        botaoDoEstudo(loja),
+        menuExportar(loja, aula),
+        botaoIcone("pasta", "Abrir pasta", abrirPasta, recolhe ? { classe: "botao so-icone so-com-largura" } : {}),
+        recolhe &&
+          menu(loja, {
+            id: "mais-acoes", nome: "Mais ações", title: "Mais ações", icone: "pontos", soIcone: true, normal: true, classe: "so-sem-largura",
+            itens: [{ nome: gerar, inativo: naoGera, ao: () => loja.gerar(aula) }, ...itensDeExportar(loja, aula), { nome: "Abrir pasta", ao: abrirPasta }],
+          }),
+      ),
     ),
     naoEdita && aberta?.apontamentos && h("p", { classe: "nota", id: "porque-nao-edita" }, naoEdita),
     naoPode && h("p", { classe: "mensagem", id: "porque-nao" }, icone("livro"), h("span", {}, aberta!.gerar.aviso)),

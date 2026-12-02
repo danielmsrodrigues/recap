@@ -314,6 +314,7 @@ input:focus, textarea:focus {
 }
 
 .opcao.ativa { background: var(--subtil-forte); }
+.opcao[aria-disabled="true"] { color: var(--texto-2); opacity: 0.7; }
 .opcao .escolhida { visibility: hidden; color: var(--acento); }
 .opcao[aria-selected="true"] .escolhida { visibility: visible; }
 
@@ -572,6 +573,7 @@ input:focus, textarea:focus {
 
 .rodape .acoes { flex-wrap: nowrap; }
 .rodape .acoes .principal { flex: 1; min-width: 0; padding-inline: 8px; }
+.rodape .ha-atualizacao { width: 100%; }
 .seletor-semestre .caixa { font-size: 12px; }
 
 /* A coluna das aulas */
@@ -960,6 +962,25 @@ time {
 .cabecalho .subtitulo { margin-top: 4px; color: var(--texto-2); overflow-wrap: anywhere; }
 .cabecalho .acoes { margin-top: 12px; }
 .cabecalho .mensagem, .cabecalho > .nota { margin-top: 12px; }
+
+/* Os seis botões ocupam duas linhas. Numa coluna estreita eram três: ficam os que mais se usam, numa linha, e um menu com o resto. São
+   medidas da janela, e não da coluna, porque uma caixa com `container-type` podia prender lá dentro os menus. */
+.cabecalho .par { display: flex; gap: inherit; }
+.so-sem-largura { display: none; }
+.so-sem-largura .botao { width: 32px; padding: 0; }
+.so-sem-largura .botao .icone { stroke-width: 2; }
+
+@media (max-width: 1099px) {
+  .so-com-largura { display: none; }
+  .so-sem-largura { display: block; }
+  .cabecalho .acoes { gap: 6px; }
+  .cabecalho .acoes .botao:not(.so-icone) { padding-inline: 8px; }
+}
+
+@media (max-width: 1519px) {
+  .com-estudo .so-com-largura { display: none; }
+  .com-estudo .so-sem-largura { display: block; }
+}
 
 .trabalho {
   margin-top: 20px;
@@ -1364,6 +1385,8 @@ textarea.codigo { min-height: 120px; font: 13px/20px var(--letra-codigo); }
 
 .arrasto p { display: flex; align-items: center; gap: 12px; font: 600 20px/28px var(--letra-grande); }
 .arrasto .icone { width: 28px; height: 28px; }
+
+.notas-da-versao { white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
 
 /* ---------------------------------------------------------------- Preferências de quem usa */
 

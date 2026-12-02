@@ -826,6 +826,49 @@ describe("caminhos escritos de outra forma", () => {
   });
 });
 
+describe("os botões da aula numa coluna estreita", () => {
+  const menu = () => q("#mais-acoes")!;
+  const itens = () => todos('#mais-acoes-menu [role="menuitem"]');
+
+  it("o_menu_tem_o_que_a_coluna_estreita_esconde_e_anda_se_nele_com_o_teclado", async () => {
+    await abrir();
+    aulaDaLista("Derivadas").click();
+    await calma();
+    expect([nome(menu()), menu().getAttribute("aria-haspopup")]).toEqual(["Mais ações", "menu"]);
+    const escondidos = todos(".cabecalho .so-com-largura").map((b) => nome(b.matches("button") ? b : b.querySelector("button")!));
+    expect(escondidos).toEqual(["Gerar de novo…", "Exportar", "Abrir pasta"]);
+    menu().focus();
+    await tecla("ArrowDown");
+    expect(itens().map(texto)).toEqual(["Gerar de novo…", "Guardar PDF…", "Guardar Markdown…", "Abrir pasta"]);
+    expect(document.activeElement).toBe(itens()[0]);
+    await tecla("End");
+    await tecla("Enter");
+    expect(api.chamadas.at(-1)!.nome).toBe("mostrarPasta");
+    expect(document.activeElement).toBe(menu());
+  });
+
+  it("um_item_que_agora_nao_se_pode_usar_diz_o_e_nao_faz_nada", async () => {
+    await abrir("a-escrever");
+    aulaDaLista("Derivadas").click();
+    await calma();
+    menu().click();
+    await calma();
+    const [gerar] = itens();
+    expect(gerar.getAttribute("aria-disabled")).toBe("true");
+    gerar.click();
+    await calma();
+    expect([folha(), itens().length]).toEqual([null, 4]);
+  });
+
+  it("sem_apontamentos_nao_ha_nada_a_esconder", async () => {
+    await abrir();
+    aulaDaLista("Integrais").click();
+    await calma();
+    expect([q("#mais-acoes"), todos(".cabecalho .so-com-largura").length]).toEqual([null, 0]);
+    expect(botao("Abrir pasta")).toBeTruthy();
+  });
+});
+
 describe("fechar", () => {
   it("diz_ao_recap_que_a_pergunta_esta_a_vista_de_cada_vez_que_ele_pergunta", async () => {
     await abrir("a-transcrever");

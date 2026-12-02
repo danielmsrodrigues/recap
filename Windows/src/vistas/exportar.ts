@@ -10,13 +10,20 @@ import type { Aula } from "../tipos";
 
 export function menuExportar(loja: Loja, aula: Aula): Filho {
   if (!aula.temApontamentos) return null;
-  const { edicao, exportacao } = loja.e;
-  const inativo = !!edicao || exportacao?.fase === "aCriar" || aGerar(loja.jobDe(aula.chave));
+  const { edicao } = loja.e;
   return menu(loja, {
-    id: "exportar", nome: "Exportar", icone: "exportar", title: edicao ? "Conclui a edição para exportar" : "Guardar os apontamentos noutro sítio", inativo, normal: true,
-    itens: [{ nome: "Guardar PDF…", ao: () => void exportar(loja, aula, true) }, { nome: "Guardar Markdown…", ao: () => void exportar(loja, aula, false) }],
+    id: "exportar", nome: "Exportar", icone: "exportar", title: edicao ? "Conclui a edição para exportar" : "Guardar os apontamentos noutro sítio", inativo: naoExporta(loja, aula),
+    normal: true, classe: "so-com-largura", itens: itensDeExportar(loja, aula),
   });
 }
+
+const naoExporta = (loja: Loja, aula: Aula): boolean => !!loja.e.edicao || loja.e.exportacao?.fase === "aCriar" || aGerar(loja.jobDe(aula.chave));
+
+/** Também vão no menu "Mais ações" (ver `aula.ts`). */
+export const itensDeExportar = (loja: Loja, aula: Aula) => [
+  { nome: "Guardar PDF…", inativo: naoExporta(loja, aula), ao: () => void exportar(loja, aula, true) },
+  { nome: "Guardar Markdown…", inativo: naoExporta(loja, aula), ao: () => void exportar(loja, aula, false) },
+];
 
 export function avisoDeExportar(loja: Loja): Filho {
   const x = loja.e.exportacao;
