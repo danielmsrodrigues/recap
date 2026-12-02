@@ -8,7 +8,9 @@
 //! A fonte tem de ser aberta e usada na mesma thread (o COM e o Media Foundation inicializam-se por thread,
 //! e desfazem-se quando a fonte morre).
 
-use nucleo::transcricao::{para_mono, plano_de_salto, ErroAudio, FonteAudio};
+use nucleo::transcricao::{
+    duracao_conhecida, para_mono, plano_de_salto, reagir_depois_do_salto, Contratempo, ErroAudio, FonteAudio, Reacao,
+};
 use std::ffi::OsStr;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
@@ -237,6 +239,14 @@ impl FonteMediaFoundation {
         Ok(fonte)
     }
 
+    /// Como `abrir`, mas a fingir que o ficheiro não declara duração (para testar a recuperação dos saltos).
+    #[cfg(test)]
+    pub fn abrir_sem_duracao(caminho: &Path) -> Result<FonteMediaFoundation, ErroAudio> {
+        let mut fonte = FonteMediaFoundation::abrir(caminho)?;
+        fonte.duracao = 0.0;
+        Ok(fonte)
+    }
+
     /// Pede PCM `f32` a 16 kHz: primeiro mono; se o leitor recusar, com os canais da faixa (a média faz-se aqui).
     fn pedir_formato(&mut self) -> Result<(), ErroAudio> {
         let nativos = canais_nativos(&self.leitor, self.indice).unwrap_or(2).max(1);
@@ -273,16 +283,14 @@ impl FonteMediaFoundation {
     }
 
     /// Posiciona o leitor `PRE_ROLO` segundos antes da amostra absoluta `amostra` (sem passar do início),
-    /// seguindo o `plano_de_salto`: nunca se pede um salto para lá do fim declarado. Passa-se à posição
-    /// seguinte do plano quando o Windows recusa por estar fora do ficheiro; qualquer outra recusa é um erro.
-    /// Devolve se, falhando a primeira leitura, vale a pena reabrir o ficheiro (duração desconhecida).
-    fn saltar(&self, amostra: i64) -> Result<bool, ErroAudio> {
+    /// seguindo o `plano_de_salto`: passa-se à posição seguinte do plano quando o Windows recusa por estar
+    /// fora do ficheiro; qualquer outra recusa, ou a da última posição, é um erro.
+    fn saltar(&self, amostra: i64) -> Result<(), ErroAudio> {
         let alvo = (amostra as f64 / f64::from(TAXA_HZ) - PRE_ROLO).max(0.0);
-        let plano = plano_de_salto(alvo, self.duracao);
         let mut recusa: Option<Error> = None;
-        for (i, posicao) in plano.posicoes.iter().enumerate() {
-            match self.posicionar(*posicao) {
-                Ok(()) => return Ok(plano.reabrir_se_falhar && i == 0),
+        for posicao in plano_de_salto(alvo, self.duracao) {
+            match self.posicionar(posicao) {
+                Ok(()) => return Ok(()),
                 Err(e) if fora_do_fim(e.code()) => recusa = Some(e),
                 Err(e) => return Err(self.erro(&e)),
             }
@@ -293,16 +301,30 @@ impl FonteMediaFoundation {
         })
     }
 
-    /// Abre o ficheiro de novo (o leitor pode ter ficado inutilizável depois de um salto recusado) e
-    /// posiciona-o no início.
+    /// Troca o leitor por um novo (o antigo pode ter ficado inutilizável depois de um salto). Um leitor acabado
+    /// de abrir está no início: não se salta, porque há ficheiros que não aceitam salto nenhum.
     fn reabrir(&mut self) -> Result<(), ErroAudio> {
         let (leitor, fluxo, indice, subtipo) = abrir_leitor(&self.caminho)?;
         self.leitor = leitor;
         self._fluxo = fluxo;
         self.indice = indice;
         self.codec = nome_do_codec(&subtipo);
-        self.pedir_formato()?;
-        self.posicionar(0.0).map_err(|e| self.erro(&e))
+        self.pedir_formato()
+    }
+
+    /// Uma chamada ao `ReadSample`. A falha pode vir no código ou só na bandeira de erro: aqui é sempre `Err`.
+    fn ler_uma(&self) -> Result<Leitura, ErroAudio> {
+        let mut flags = 0u32;
+        let mut tempo = 0i64;
+        let mut amostra: Option<IMFSample> = None;
+        // SAFETY: os três ponteiros de saída apontam para locais que vivem até ao fim da chamada.
+        unsafe { self.leitor.ReadSample(self.indice, 0, None, Some(&mut flags), Some(&mut tempo), Some(&mut amostra)) }
+            .map_err(|e| self.erro(&e))?;
+        let flags = flags as i32;
+        if flags & MF_SOURCE_READERF_ERROR.0 != 0 {
+            return Err(ErroAudio::NaoLido("O Windows falhou a meio da leitura do áudio.".into()));
+        }
+        Ok(Leitura { flags, tempo, amostra })
     }
 
     fn posicionar(&self, segundos: f64) -> Result<(), Error> {
@@ -314,6 +336,23 @@ impl FonteMediaFoundation {
     fn erro(&self, e: &Error) -> ErroAudio {
         classificar(e, &self.codec)
     }
+}
+
+/// O que o `ReadSample` devolveu.
+struct Leitura {
+    flags: i32,
+    tempo: i64,
+    amostra: Option<IMFSample>,
+}
+
+/// O que fazer ao leitor antes da próxima leitura.
+enum Preparar {
+    /// Nada: continua de onde está.
+    Nada,
+    /// Saltar para perto do `cursor`.
+    Saltar,
+    /// Abrir o ficheiro de novo e ler do zero.
+    Reabrir,
 }
 
 impl FonteAudio for FonteMediaFoundation {
@@ -330,40 +369,47 @@ impl FonteAudio for FonteMediaFoundation {
         let primeira = (inicio * f64::from(TAXA_HZ)).round() as i64;
         let fim = primeira + pedidas as i64;
 
-        // Salta um pouco antes de `inicio`: os descodificadores (AAC, MP3…) precisam de um pré-rolo para a
-        // primeira amostra sair certa. As amostras antes de `inicio` cortam-se mais abaixo, pelo tempo.
-        let mut reabrivel = self.saltar(primeira)?;
-        let mut leu_depois_do_salto = false;
-
         let mut saida: Vec<f32> = Vec::with_capacity(pedidas.min(TAXA_HZ as usize * 400));
         let mut cursor = primeira; // índice absoluto da próxima amostra a escrever
         let mut vazias = 0u32;
         let mut refeitos = 0u32;
+
+        // Salta um pouco antes de `inicio`: os descodificadores (AAC, MP3…) precisam de um pré-rolo para a
+        // primeira amostra sair certa. As amostras antes de `inicio` cortam-se mais abaixo, pelo tempo.
+        let mut preparar = Preparar::Saltar;
+        let mut amostra_vista = false; // chegou áudio desde o último salto (os buracos e as leituras vazias não contam)
+        let mut reaberto = false;
+        let conhecida = duracao_conhecida(self.duracao);
         while cursor < fim {
-            let mut flags = 0u32;
-            let mut tempo = 0i64;
-            let mut amostra: Option<IMFSample> = None;
-            // SAFETY: os três ponteiros de saída apontam para locais que vivem até ao fim da chamada.
-            let lida = unsafe {
-                self.leitor.ReadSample(self.indice, 0, None, Some(&mut flags), Some(&mut tempo), Some(&mut amostra))
+            let pronto = match std::mem::replace(&mut preparar, Preparar::Nada) {
+                Preparar::Nada => Ok(()),
+                Preparar::Saltar => {
+                    amostra_vista = false;
+                    // Se foi preciso reabrir, os saltos deste ficheiro não são de fiar: só se volta ao zero.
+                    self.saltar(if reaberto { 0 } else { cursor })
+                }
+                Preparar::Reabrir => {
+                    reaberto = true;
+                    vazias = 0;
+                    self.reabrir()
+                }
             };
-            // A recusa de um salto para lá do fim pode só aparecer aqui (erro ou bandeira de erro), e o leitor
-            // pode já não servir: sem duração conhecida, reabre-se o ficheiro uma vez e lê-se a partir do zero.
-            let recusado = match &lida {
-                Err(e) => fora_do_fim(e.code()),
-                Ok(()) => flags as i32 & MF_SOURCE_READERF_ERROR.0 != 0,
+            let lida = pronto.and_then(|()| {
+                if vazias > MAX_LEITURAS_VAZIAS {
+                    return Err(ErroAudio::NaoLido("O Windows deixou de devolver áudio.".into()));
+                }
+                self.ler_uma()
+            });
+            let Leitura { flags: f, tempo, amostra } = match lida {
+                Ok(l) => l,
+                Err(e) => match reagir_depois_do_salto(conhecida, amostra_vista, reaberto, Contratempo::Falha) {
+                    Reacao::Reabrir => {
+                        preparar = Preparar::Reabrir;
+                        continue;
+                    }
+                    Reacao::Fim | Reacao::Erro => return Err(e),
+                },
             };
-            if recusado && reabrivel && !leu_depois_do_salto {
-                reabrivel = false;
-                self.reabrir()?;
-                continue;
-            }
-            lida.map_err(|e| self.erro(&e))?;
-            leu_depois_do_salto = true;
-            let f = flags as i32;
-            if f & MF_SOURCE_READERF_ERROR.0 != 0 {
-                return Err(ErroAudio::NaoLido("O Windows falhou a meio da leitura do áudio.".into()));
-            }
             if f & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 != 0 {
                 // O formato de saída mudou a meio. Se continua f32 a 16 kHz, só mudou o número de canais e a
                 // amostra que já temos serve. Senão, ela é de um formato que não sabemos ler: deita-se fora,
@@ -377,13 +423,13 @@ impl FonteAudio for FonteMediaFoundation {
                         return Err(ErroAudio::NaoLido("O formato do áudio mudou várias vezes a meio do ficheiro.".into()));
                     }
                     self.pedir_formato()?;
-                    reabrivel = self.saltar(cursor)? && reabrivel;
-                    leu_depois_do_salto = false;
+                    preparar = Preparar::Saltar;
                     continue;
                 }
             }
-            if f & MF_SOURCE_READERF_STREAMTICK.0 != 0 && amostra.is_none() {
-                // Buraco na faixa até `tempo`: silêncio.
+            if f & MF_SOURCE_READERF_STREAMTICK.0 != 0 && amostra.is_none() && (conhecida || amostra_vista) {
+                // Buraco na faixa até `tempo`: silêncio. Enquanto o salto não for de fiar não se escreve nada:
+                // se o buraco for verdadeiro, enche-o o `juntar` quando chegar a amostra seguinte.
                 preencher_ate(&mut saida, &mut cursor, primeira, fim, hns_para_amostras(tempo));
             }
             match amostra {
@@ -394,17 +440,18 @@ impl FonteAudio for FonteMediaFoundation {
                     let ts = unsafe { a.GetSampleTime() }.ok().unwrap_or(tempo);
                     let ts = Some(hns_para_amostras(ts));
                     let dados = ler_amostras(&a, self.canais).map_err(|e| self.erro(&e))?;
-                    juntar(&mut saida, &mut cursor, primeira, fim, ts, &dados);
-                }
-                None => {
-                    vazias += 1;
-                    if vazias > MAX_LEITURAS_VAZIAS {
-                        return Err(ErroAudio::NaoLido("O Windows deixou de devolver áudio.".into()));
+                    amostra_vista |= !dados.is_empty();
+                    if conhecida || amostra_vista {
+                        juntar(&mut saida, &mut cursor, primeira, fim, ts, &dados);
                     }
                 }
+                None => vazias += 1,
             }
             if f & MF_SOURCE_READERF_ENDOFSTREAM.0 != 0 {
-                break;
+                match reagir_depois_do_salto(conhecida, amostra_vista, reaberto, Contratempo::FimDoFluxo) {
+                    Reacao::Reabrir => preparar = Preparar::Reabrir,
+                    Reacao::Fim | Reacao::Erro => break,
+                }
             }
         }
         Ok(saida)

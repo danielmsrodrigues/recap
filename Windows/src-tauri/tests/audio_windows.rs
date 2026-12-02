@@ -172,6 +172,26 @@ fn ler_alem_do_fim_devolve_so_o_que_existe() {
 }
 
 #[test]
+fn sem_duracao_declarada_ler_alem_do_fim_da_vazio_e_a_fonte_continua_a_servir() {
+    let pasta = Pasta::nova();
+    let wav = pasta.ficheiro("tom.wav");
+    escrever_wav(&wav, 44_100, 2, 1.0, 2.0);
+    let mut fonte = FonteMediaFoundation::abrir_sem_duracao(&wav).unwrap();
+    assert_eq!(fonte.duracao(), 0.0);
+
+    // Salto para lá do fim: recusado, falhado na leitura ou direto ao fim do fluxo, acaba sempre em vazio.
+    for inicio in [3.5, 10.0, 1_000.0] {
+        let a = fonte.ler(inicio, 1.0).unwrap();
+        assert!(a.is_empty(), "{} amostras aos {inicio} s", a.len());
+    }
+    // Depois disso, uma leitura normal sai no sítio certo (silêncio até 1 s, depois o tom).
+    let a = fonte.ler(0.5, 1.0).unwrap();
+    assert!((a.len() as i64 - 16_000).abs() < 800, "{} amostras", a.len());
+    assert!(rms(&a[..7_200]) < 0.02, "antes do tom: {}", rms(&a[..7_200]));
+    assert!(perto(rms(&a[8_800..15_200]), NIVEL_TOM, 0.05), "depois do tom: {}", rms(&a[8_800..15_200]));
+}
+
+#[test]
 fn wav_mono_8k_e_reamostrado_para_16k() {
     let pasta = Pasta::nova();
     let wav = pasta.ficheiro("mono 8k.wav");

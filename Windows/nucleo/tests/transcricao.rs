@@ -3,8 +3,8 @@
 
 use nucleo::motor::{ErroMotor, Reconhecedor};
 use nucleo::transcricao::{
-    limpar, para_mono, ponto_de_corte, prompt_do_glossario, transcrever, ErroAudio, ErroTranscricao, FonteAudio, IdiomaAula,
-    ResultadoTranscricao, plano_de_salto,
+    duracao_conhecida, limpar, para_mono, plano_de_salto, ponto_de_corte, prompt_do_glossario, reagir_depois_do_salto, transcrever,
+    Contratempo, ErroAudio, ErroTranscricao, FonteAudio, IdiomaAula, Reacao, ResultadoTranscricao,
 };
 use nucleo::Segmento;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -508,45 +508,89 @@ fn multiplos_exatos_do_bloco_nao_perdem_nem_repetem_audio() {
 
 #[test]
 fn salto_dentro_da_duracao_declarada_e_direto() {
-    let p = plano_de_salto(50.0, 100.0);
-    assert_eq!(p.posicoes, vec![50.0]);
-    assert!(!p.reabrir_se_falhar);
-    assert_eq!(plano_de_salto(98.9, 100.0).posicoes, vec![98.9]);
+    assert_eq!(plano_de_salto(50.0, 100.0), vec![50.0]);
+    assert_eq!(plano_de_salto(98.9, 100.0), vec![98.9]);
 }
 
 #[test]
 fn salto_igual_ou_para_la_da_duracao_declarada_vai_para_um_segundo_antes_do_fim() {
     for alvo in [100.0, 304.0, 1e6] {
-        let p = plano_de_salto(alvo, 100.0);
-        assert_eq!(p.posicoes, vec![99.0, 0.0], "alvo {alvo}");
-        assert!(!p.reabrir_se_falhar);
+        assert_eq!(plano_de_salto(alvo, 100.0), vec![99.0, 0.0], "alvo {alvo}");
     }
 }
 
 #[test]
 fn duracao_declarada_abaixo_de_1_s_salta_para_o_zero() {
-    assert_eq!(plano_de_salto(5.0, 0.5).posicoes, vec![0.0]);
-    assert_eq!(plano_de_salto(0.4, 0.4).posicoes, vec![0.0]);
+    assert_eq!(plano_de_salto(5.0, 0.5), vec![0.0]);
+    assert_eq!(plano_de_salto(0.4, 0.4), vec![0.0]);
 }
 
 #[test]
-fn duracao_desconhecida_salta_ao_alvo_com_o_zero_de_reserva_e_reabre_se_falhar() {
-    for desconhecida in [0.0, -1.0, f64::NAN] {
-        let p = plano_de_salto(304.0, desconhecida);
-        assert_eq!(p.posicoes, vec![304.0, 0.0]);
-        assert!(p.reabrir_se_falhar);
+fn duracao_desconhecida_so_tenta_o_alvo() {
+    // Sem reserva no mesmo leitor: depois de uma recusa ele pode já não servir (reabre-se o ficheiro).
+    for desconhecida in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(!duracao_conhecida(desconhecida), "{desconhecida}");
+        assert_eq!(plano_de_salto(304.0, desconhecida), vec![304.0]);
+        assert_eq!(plano_de_salto(0.0, desconhecida), vec![0.0]);
     }
-    // No zero não há nada a reabrir.
-    let p = plano_de_salto(0.0, 0.0);
-    assert_eq!(p.posicoes, vec![0.0]);
-    assert!(!p.reabrir_se_falhar);
+    assert!(duracao_conhecida(0.5));
 }
 
 #[test]
 fn plano_de_salto_nunca_passa_do_alvo_nem_fica_negativo() {
     for (alvo, declarada) in [(10.0, 5.0), (1.0, 100.0), (3.0, 3.0), (0.5, 0.0), (0.0, 7.0)] {
-        for a in plano_de_salto(alvo, declarada).posicoes {
+        for a in plano_de_salto(alvo, declarada) {
             assert!(a <= alvo.max(0.0) && a >= 0.0, "{alvo} {declarada} -> {a}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// reagir_depois_do_salto: reabrir, acabar ou dar erro
+// ---------------------------------------------------------------------------
+
+const CONTRATEMPOS: [Contratempo; 2] = [Contratempo::Falha, Contratempo::FimDoFluxo];
+
+/// O que se faz quando não há razão para reabrir.
+fn a_letra(c: Contratempo) -> Reacao {
+    match c {
+        Contratempo::Falha => Reacao::Erro,
+        Contratempo::FimDoFluxo => Reacao::Fim,
+    }
+}
+
+#[test]
+fn sem_duracao_e_sem_amostras_desde_o_salto_reabre_se_o_ficheiro() {
+    // Salto recusado, primeira leitura falhada ou fim do fluxo sem nada antes: o salto não é de fiar.
+    for c in CONTRATEMPOS {
+        assert_eq!(reagir_depois_do_salto(false, false, false, c), Reacao::Reabrir, "{c:?}");
+    }
+}
+
+#[test]
+fn so_se_reabre_uma_vez() {
+    // A segunda falha é um erro a sério; um segundo fim, já a ler do zero, é o fim verdadeiro.
+    for vista in [false, true] {
+        for c in CONTRATEMPOS {
+            assert_eq!(reagir_depois_do_salto(false, vista, true, c), a_letra(c), "{vista} {c:?}");
+        }
+    }
+}
+
+#[test]
+fn com_uma_amostra_desde_o_salto_vale_o_que_o_windows_diz() {
+    for c in CONTRATEMPOS {
+        assert_eq!(reagir_depois_do_salto(false, true, false, c), a_letra(c), "{c:?}");
+    }
+}
+
+#[test]
+fn com_duracao_conhecida_nunca_se_reabre() {
+    for vista in [false, true] {
+        for reaberto in [false, true] {
+            for c in CONTRATEMPOS {
+                assert_eq!(reagir_depois_do_salto(true, vista, reaberto, c), a_letra(c), "{vista} {reaberto} {c:?}");
+            }
         }
     }
 }

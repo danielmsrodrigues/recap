@@ -397,41 +397,64 @@ pub fn prompt_do_glossario(glossario: &str, idioma: IdiomaAula) -> String {
     texto
 }
 
-/// Onde saltar antes de ler, em segundos.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlanoDeSalto {
-    /// Posições a tentar, por ordem: passa-se à seguinte quando o Windows recusa a anterior por ficar fora do
-    /// que o ficheiro tem (`MF_E_INVALIDREQUEST`, `MF_E_ASF_OUTOFRANGE`). Qualquer outra recusa é um erro.
-    pub posicoes: Vec<f64>,
-    /// A duração é desconhecida e o salto foi para o alvo: se a primeira leitura falhar, o leitor pode já não
-    /// servir, e reabre-se o ficheiro uma vez para ler a partir do zero.
-    pub reabrir_se_falhar: bool,
+/// O contentor declara uma duração que se possa usar?
+pub fn duracao_conhecida(declarada: f64) -> bool {
+    declarada.is_finite() && declarada > 0.0
 }
 
-/// Nunca se pede ao Windows um salto para lá do fim da apresentação (a recusa pode vir só na leitura seguinte,
-/// ou o salto pode ir direto para o fim e truncar em silêncio um ficheiro com a duração mal declarada).
-/// Com duração declarada, um alvo no fim ou depois dele vira "um segundo antes do fim declarado" e lê-se dali
-/// para a frente (o corte por tempos tira o que sobra; se o áudio acabou de facto, a leitura sai vazia).
-/// Sem duração, salta-se ao alvo e, se o Windows recusar, ao zero.
-pub fn plano_de_salto(alvo: f64, declarada: f64) -> PlanoDeSalto {
+/// Onde saltar antes de ler: as posições a tentar, em segundos e por ordem. Passa-se à seguinte quando o
+/// Windows recusa a anterior por ficar fora do que o ficheiro tem; qualquer outra recusa é um erro.
+///
+/// Nunca se pede ao Windows um salto para lá do fim declarado (a recusa pode vir só na leitura seguinte,
+/// ou o salto pode ir direto para o fim e truncar em silêncio um ficheiro com a duração mal declarada):
+/// um alvo no fim ou depois dele vira "um segundo antes do fim declarado" e lê-se dali para a frente (o corte
+/// por tempos tira o que sobra; se o áudio acabou de facto, a leitura sai vazia).
+/// Sem duração não há como saber se o alvo existe: tenta-se só ele, e `reagir_depois_do_salto` trata do resto.
+pub fn plano_de_salto(alvo: f64, declarada: f64) -> Vec<f64> {
     let alvo = if alvo.is_finite() { alvo.max(0.0) } else { 0.0 };
-    let conhecida = declarada.is_finite() && declarada > 0.0;
-    let mut posicoes = Vec::new();
-    let mut juntar = |p: f64| {
-        if !posicoes.contains(&p) {
-            posicoes.push(p);
-        }
-    };
-    if conhecida && alvo >= declarada {
-        juntar((declarada - 1.0).max(0.0));
-        juntar(0.0);
-    } else if conhecida {
-        juntar(alvo);
-    } else {
-        juntar(alvo);
-        juntar(0.0);
+    if !duracao_conhecida(declarada) || alvo < declarada {
+        return vec![alvo];
     }
-    PlanoDeSalto { posicoes, reabrir_se_falhar: !conhecida && alvo > 0.0 }
+    let perto_do_fim = (declarada - 1.0).max(0.0);
+    if perto_do_fim > 0.0 {
+        vec![perto_do_fim, 0.0]
+    } else {
+        vec![0.0]
+    }
+}
+
+/// O que pode interromper uma leitura depois de um salto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contratempo {
+    /// O salto foi recusado, ou uma leitura falhou (seja qual for o código).
+    Falha,
+    /// O leitor diz que o fluxo acabou.
+    FimDoFluxo,
+}
+
+/// O que fazer perante um `Contratempo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reacao {
+    /// Deitar fora o leitor, abrir o ficheiro de novo e ler a partir do zero.
+    Reabrir,
+    /// É o fim verdadeiro do áudio.
+    Fim,
+    /// É um erro a sério.
+    Erro,
+}
+
+/// Sem duração declarada, o salto pode ter ido para lá do fim, e cada formato mostra-o à sua maneira: recusa o
+/// salto, falha a primeira leitura ou diz logo que o fluxo acabou. Enquanto não chegar uma amostra depois do
+/// salto, nada disso é de fiar: reabre-se o ficheiro, uma só vez por leitura, e lê-se do zero. Em todos os
+/// outros casos vale o que o Windows diz.
+pub fn reagir_depois_do_salto(duracao_conhecida: bool, amostra_vista: bool, ja_reaberto: bool, c: Contratempo) -> Reacao {
+    if !duracao_conhecida && !amostra_vista && !ja_reaberto {
+        return Reacao::Reabrir;
+    }
+    match c {
+        Contratempo::Falha => Reacao::Erro,
+        Contratempo::FimDoFluxo => Reacao::Fim,
+    }
 }
 
 /// Junta `canais` canais intercalados num só (média). Uma amostra incompleta no fim deita-se fora.
