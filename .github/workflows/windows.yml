@@ -183,6 +183,7 @@ jobs:
           path: Windows/motores
           merge-multiple: true
       - name: Pôr os motores no instalador
+        id: motores
         run: |
           # O Tauri procura os motores com o triplo da plataforma no nome e instala-os ao lado da app, sem ele.
           $alvo = 'x86_64-pc-windows-msvc'
@@ -200,13 +201,18 @@ jobs:
         run: |
           # O Media Foundation é do Windows (nas edições de servidor vem à parte); sem ele estes testes não têm onde correr.
           foreach ($dll in 'mfplat.dll', 'mfreadwrite.dll') {
-            if (-not (Test-Path "$env:WINDIR\System32\$dll")) { throw "Falta o $dll: este Windows não tem o Media Foundation." }
+            if (-not (Test-Path "$env:WINDIR\System32\$dll")) { throw "Falta o ${dll}: este Windows não tem o Media Foundation." }
           }
           # Já existem os motores em src-tauri/binaries (o tauri-build exige-os); o executável de testes não leva o Tauri.
           cargo test -p recap --test audio_windows -- --nocapture
 
-      - run: npx tauri build --bundles nsis
+      # Mesmo com os testes do áudio a falhar, o instalador compila-se: assim uma só corrida mostra os dois resultados.
+      - name: Compilar o instalador
+        id: instalador
+        if: ${{ !cancelled() && steps.motores.outcome == 'success' }}
+        run: npx tauri build --bundles nsis
       - name: Verificar o tamanho do instalador
+        if: ${{ !cancelled() && steps.instalador.outcome == 'success' }}
         shell: bash
         run: |
           limite=$((15 * 1048576))
@@ -222,6 +228,7 @@ jobs:
             [ "$tamanho" -le "$limite" ] || { echo "Instalador acima de 15 MB: voltar a correr com incluir_vulkan desligado"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.instalador.outcome == 'success' }}
         with:
           name: recap-windows-instalador
           path: Windows/target/release/bundle/nsis/*.exe
