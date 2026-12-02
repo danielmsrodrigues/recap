@@ -7,6 +7,7 @@ pub mod modelos_whisper;
 pub mod motor;
 pub mod pesquisa;
 pub mod texto;
+pub mod transcricao;
 
 pub use biblioteca::{Aula, AulaPorLer, Biblioteca, Cadeira, Curso, OrganizacaoCurso, Preferencias};
 pub use modelos_whisper::{ErroDescarga, ModeloWhisper};

@@ -1,0 +1,408 @@
+//! Do vídeo à transcrição: lê o áudio por blocos de uma `FonteAudio` (no Windows, o Media Foundation),
+//! entrega cada bloco ao `Reconhecedor` e junta os segmentos, com os tempos somados ao início do bloco.
+//!
+//! Comportamento igual ao do Mac (`Transcriber.swift`): blocos de 300 s mais 20 s de margem, cortados na
+//! pausa mais funda depois dos 300 s, para não partir palavras; só um bloco de áudio em memória de cada vez
+//! (uma aula de 90 min nunca está toda em RAM).
+
+use crate::modelos::Segmento;
+use crate::motor::{ErroMotor, Reconhecedor};
+use std::cell::Cell;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Taxa do áudio que o motor recebe: 16 kHz, mono, `f32`.
+pub const TAXA: f64 = 16_000.0;
+/// Segundos de áudio em memória de cada vez (≈ 19 MB).
+pub const JANELA: f64 = 300.0;
+/// Margem lida depois da janela para encontrar uma pausa onde cortar.
+pub const MARGEM_CORTE: f64 = 20.0;
+/// O Mac corta o prompt do glossário aos 200 tokens. Aqui não há tokenizador: corta-se em termos inteiros
+/// num orçamento de caracteres seguro (o whisper.cpp fica com os ÚLTIMOS tokens de um prompt comprido, por
+/// isso nunca se deve passar do limite).
+pub const LIMITE_PROMPT: usize = 600;
+
+// ---------------------------------------------------------------------------
+// Idioma da aula
+// ---------------------------------------------------------------------------
+
+/// A língua em que as aulas são dadas (`IdiomaAula.swift`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdiomaAula {
+    Espanhol,
+    Portugues,
+    Ingles,
+    Frances,
+    Italiano,
+    Alemao,
+}
+
+impl IdiomaAula {
+    pub const TODOS: [IdiomaAula; 6] = [
+        IdiomaAula::Espanhol,
+        IdiomaAula::Portugues,
+        IdiomaAula::Ingles,
+        IdiomaAula::Frances,
+        IdiomaAula::Italiano,
+        IdiomaAula::Alemao,
+    ];
+
+    /// Do código guardado em `transcricao.json`; um código desconhecido conta como espanhol (as aulas antigas).
+    pub fn de_codigo(codigo: &str) -> IdiomaAula {
+        match codigo {
+            "es" => IdiomaAula::Espanhol,
+            "pt" => IdiomaAula::Portugues,
+            "en" => IdiomaAula::Ingles,
+            "fr" => IdiomaAula::Frances,
+            "it" => IdiomaAula::Italiano,
+            "de" => IdiomaAula::Alemao,
+            _ => IdiomaAula::Espanhol,
+        }
+    }
+
+    pub fn codigo(self) -> &'static str {
+        match self {
+            IdiomaAula::Espanhol => "es",
+            IdiomaAula::Portugues => "pt",
+            IdiomaAula::Ingles => "en",
+            IdiomaAula::Frances => "fr",
+            IdiomaAula::Italiano => "it",
+            IdiomaAula::Alemao => "de",
+        }
+    }
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            IdiomaAula::Espanhol => "Espanhol",
+            IdiomaAula::Portugues => "Português",
+            IdiomaAula::Ingles => "Inglês",
+            IdiomaAula::Frances => "Francês",
+            IdiomaAula::Italiano => "Italiano",
+            IdiomaAula::Alemao => "Alemão",
+        }
+    }
+
+    /// Como aparece a meio de uma frase dos prompts ("transcrição em espanhol").
+    pub fn nome_no_prompt(self) -> String {
+        self.nome().to_lowercase()
+    }
+
+    /// A palavra "Glossário" na língua da aula, para o prompt do Whisper.
+    pub fn glossario(self) -> &'static str {
+        match self {
+            IdiomaAula::Espanhol => "Glosario",
+            IdiomaAula::Portugues => "Glossário",
+            IdiomaAula::Ingles => "Glossary",
+            IdiomaAula::Frances => "Glossaire",
+            IdiomaAula::Italiano => "Glossario",
+            IdiomaAula::Alemao => "Glossar",
+        }
+    }
+
+    /// Frases que o Whisper inventa em silêncio nesta língua (créditos de legendas, despedidas de vídeos).
+    pub fn alucinacoes(self) -> &'static [&'static str] {
+        match self {
+            IdiomaAula::Espanhol => &[
+                "amara.org",
+                "subtítulos realizados por",
+                "subtitulado por",
+                "subtítulos por la comunidad",
+                "¡suscríbete",
+                "gracias por ver el video",
+            ],
+            IdiomaAula::Portugues => &[
+                "amara.org",
+                "legendas pela comunidade",
+                "legendado por",
+                "obrigado por assistir",
+                "inscreva-se",
+                "inscrevam-se",
+            ],
+            IdiomaAula::Ingles => {
+                &["amara.org", "subtitles by", "thanks for watching", "thank you for watching", "subscribe to"]
+            }
+            IdiomaAula::Frances => {
+                &["amara.org", "sous-titres réalisés par", "sous-titrage", "merci d'avoir regardé", "abonnez-vous"]
+            }
+            IdiomaAula::Italiano => &[
+                "amara.org",
+                "sottotitoli creati da",
+                "sottotitoli a cura di",
+                "grazie per aver guardato",
+                "iscriviti",
+            ],
+            IdiomaAula::Alemao => {
+                &["amara.org", "untertitel von", "untertitelung", "danke fürs zuschauen", "abonniert"]
+            }
+        }
+    }
+
+    /// Segmentos que, sozinhos (em minúsculas), costumam ser o Whisper a preencher silêncio.
+    pub fn sozinhos_em_silencio(self) -> Vec<&'static str> {
+        let proprios: &[&str] = match self {
+            IdiomaAula::Espanhol => &["gracias.", "gracias", "¡gracias!", "gracias!"],
+            IdiomaAula::Portugues => &["obrigado.", "obrigado", "obrigada.", "obrigada"],
+            IdiomaAula::Ingles => &["thank you.", "thank you", "thanks.", "thanks"],
+            IdiomaAula::Frances => &["merci.", "merci"],
+            IdiomaAula::Italiano => &["grazie.", "grazie"],
+            IdiomaAula::Alemao => &["danke.", "danke"],
+        };
+        let mut v = vec!["...", "…"];
+        v.extend_from_slice(proprios);
+        v
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Erros e a fonte de áudio
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErroAudio {
+    /// O ficheiro não tem faixa de áudio.
+    SemSom,
+    /// O Windows não tem o descodificador (o nome do codec, por exemplo "HEVC" ou "AAC").
+    CodecEmFalta(String),
+    /// Não se conseguiu abrir ou ler o ficheiro (a mensagem diz porquê).
+    NaoLido(String),
+}
+
+impl fmt::Display for ErroAudio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroAudio::SemSom => write!(f, "Este vídeo não tem som."),
+            ErroAudio::CodecEmFalta(c) if c.eq_ignore_ascii_case("HEVC") => write!(
+                f,
+                "O Windows não tem o codec deste vídeo ({c}). Instala a extensão HEVC da Microsoft Store ou converte o vídeo para H.264."
+            ),
+            ErroAudio::CodecEmFalta(c) => {
+                write!(f, "O Windows não tem o codec deste vídeo ({c}). Converte o vídeo para um formato comum (MP4 com H.264 e AAC).")
+            }
+            ErroAudio::NaoLido(m) => write!(f, "Não foi possível ler o áudio do vídeo: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ErroAudio {}
+
+/// Quem sabe tirar áudio de um ficheiro. As amostras são `f32`, 16 kHz, mono.
+pub trait FonteAudio {
+    /// Duração do ficheiro em segundos, tal como o contentor a declara.
+    fn duracao(&self) -> f64;
+    /// Até `duracao` segundos a partir de `inicio`. Pode devolver menos (fim do áudio) ou nada.
+    fn ler(&mut self, inicio: f64, duracao: f64) -> Result<Vec<f32>, ErroAudio>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErroTranscricao {
+    Audio(ErroAudio),
+    Motor(ErroMotor),
+    /// O motor não encontrou fala (só silêncio, ou só frases que ele inventa em silêncio).
+    SemFala,
+    Cancelado,
+}
+
+impl fmt::Display for ErroTranscricao {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroTranscricao::Audio(e) => e.fmt(f),
+            ErroTranscricao::Motor(e) => e.fmt(f),
+            ErroTranscricao::SemFala => write!(f, "Não foi encontrada fala no áudio."),
+            ErroTranscricao::Cancelado => write!(f, "Transcrição cancelada."),
+        }
+    }
+}
+
+impl std::error::Error for ErroTranscricao {}
+
+impl From<ErroAudio> for ErroTranscricao {
+    fn from(e: ErroAudio) -> Self {
+        ErroTranscricao::Audio(e)
+    }
+}
+
+impl From<ErroMotor> for ErroTranscricao {
+    fn from(e: ErroMotor) -> Self {
+        match e {
+            ErroMotor::Cancelado => ErroTranscricao::Cancelado,
+            outro => ErroTranscricao::Motor(outro),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transcrever
+// ---------------------------------------------------------------------------
+
+/// Transcreve a fonte inteira por blocos. `progresso` recebe valores entre 0 e 1 que nunca recuam.
+/// `cancelado` vê-se entre blocos e passa ao motor.
+pub fn transcrever(
+    fonte: &mut dyn FonteAudio,
+    motor: &mut dyn Reconhecedor,
+    glossario: &str,
+    idioma: IdiomaAula,
+    progresso: &dyn Fn(f64),
+    cancelado: &AtomicBool,
+) -> Result<Vec<Segmento>, ErroTranscricao> {
+    let duracao = fonte.duracao();
+    let prompt = prompt_do_glossario(glossario, idioma);
+    let ultimo = Cell::new(0.0_f64);
+    // Só deixa passar valores finitos, dentro de 0..1 e nunca menores que o último.
+    let avisar = |p: f64| {
+        if p.is_finite() {
+            let p = p.clamp(0.0, 1.0).max(ultimo.get());
+            ultimo.set(p);
+            progresso(p);
+        }
+    };
+
+    let mut inicio = 0.0_f64;
+    let mut todos: Vec<Segmento> = Vec::new();
+    while inicio < duracao - 0.5 {
+        if cancelado.load(Ordering::SeqCst) {
+            return Err(ErroTranscricao::Cancelado);
+        }
+        let pedido = (duracao - inicio).min(JANELA + MARGEM_CORTE);
+        let mut amostras = fonte.ler(inicio, pedido)?;
+        if amostras.is_empty() {
+            break;
+        }
+        // Menos de (pedido - 1 s): o áudio acabou antes da duração do contentor; este é o último bloco.
+        let esperadas = pedido * TAXA;
+        let acabou_o_audio = (amostras.len() as f64) < esperadas - TAXA;
+        let ultimo_bloco = inicio + pedido >= duracao - 0.5;
+        if !ultimo_bloco && !acabou_o_audio {
+            let corte = ponto_de_corte(&amostras, (JANELA * TAXA) as usize);
+            amostras.truncate(corte);
+        }
+        let tamanho = amostras.len() as f64 / TAXA;
+        let base = inicio;
+        let segs = motor
+            .transcrever(&amostras, idioma.codigo(), &prompt, &|p| avisar((base + f64::from(p) * tamanho) / duracao), cancelado)
+            .map_err(ErroTranscricao::from)?;
+        // O motor pode ser cancelado e ainda assim devolver o que tinha: o cancelamento manda.
+        if cancelado.load(Ordering::SeqCst) {
+            return Err(ErroTranscricao::Cancelado);
+        }
+        for mut s in segs {
+            if !s.inicio.is_finite() || !s.fim.is_finite() {
+                continue;
+            }
+            s.inicio = s.inicio.clamp(0.0, tamanho);
+            s.fim = s.fim.clamp(s.inicio, tamanho);
+            s.inicio += base;
+            s.fim += base;
+            todos.push(s);
+        }
+        avisar((base + tamanho) / duracao);
+        if acabou_o_audio {
+            break;
+        }
+        // Avança sempre: pelo menos 1 s, mesmo que o bloco tenha vindo minúsculo.
+        inicio += tamanho.max(1.0);
+    }
+    let segmentos = limpar(todos, idioma);
+    if segmentos.is_empty() {
+        return Err(ErroTranscricao::SemFala);
+    }
+    avisar(1.0);
+    Ok(segmentos)
+}
+
+// ---------------------------------------------------------------------------
+// Auxiliares puros
+// ---------------------------------------------------------------------------
+
+/// Índice da pausa mais funda depois de `minimo` (janelas de 100 ms), para cortar o bloco entre frases.
+pub fn ponto_de_corte(amostras: &[f32], minimo: usize) -> usize {
+    let passo = (TAXA / 10.0) as usize;
+    if amostras.len() <= minimo + passo {
+        return amostras.len();
+    }
+    let mut melhor = minimo;
+    let mut menor = f32::MAX;
+    let mut i = minimo;
+    while i + passo <= amostras.len() {
+        let soma: f32 = amostras[i..i + passo].iter().map(|x| x * x).sum();
+        if soma < menor {
+            menor = soma;
+            melhor = i + passo / 2;
+        }
+        i += passo;
+    }
+    melhor
+}
+
+/// Só os termos na língua da aula: cada linha do glossário até ao primeiro `=`, `→`, `->` ou `|`.
+/// Corta em termos inteiros, guardando os primeiros, para caber em `LIMITE_PROMPT` caracteres.
+pub fn prompt_do_glossario(glossario: &str, idioma: IdiomaAula) -> String {
+    let termos = glossario
+        .split(|c: char| matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+        .filter_map(|linha| {
+            let mut termo = linha;
+            for separador in ["=", "→", "->", "|"] {
+                if let Some(p) = termo.find(separador) {
+                    termo = &termo[..p];
+                }
+            }
+            let termo = termo.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '*' | '•'));
+            (!termo.is_empty()).then_some(termo)
+        });
+    let inicio = format!("{}: ", idioma.glossario());
+    let mut texto = inicio.clone();
+    let mut usados = 0;
+    let mut tamanho = inicio.chars().count() + 1; // o ponto final
+    for termo in termos {
+        let custo = termo.chars().count() + if usados > 0 { 2 } else { 0 };
+        if tamanho + custo > LIMITE_PROMPT {
+            break;
+        }
+        if usados > 0 {
+            texto.push_str(", ");
+        }
+        texto.push_str(termo);
+        tamanho += custo;
+        usados += 1;
+    }
+    if usados == 0 {
+        return String::new();
+    }
+    texto.push('.');
+    texto
+}
+
+/// Junta `canais` canais intercalados num só (média). Uma amostra incompleta no fim deita-se fora.
+pub fn para_mono(amostras: &[f32], canais: usize) -> Vec<f32> {
+    match canais {
+        0 => Vec::new(),
+        1 => amostras.to_vec(),
+        n => amostras.chunks_exact(n).map(|c| c.iter().sum::<f32>() / n as f32).collect(),
+    }
+}
+
+/// Ordena, tira segmentos vazios ou alucinados (as frases que o Whisper inventa em silêncio nessa língua)
+/// e junta repetições consecutivas.
+pub fn limpar(mut segmentos: Vec<Segmento>, idioma: IdiomaAula) -> Vec<Segmento> {
+    let alucinacoes = idioma.alucinacoes();
+    let sozinhos = idioma.sozinhos_em_silencio();
+    segmentos.sort_by(|a, b| a.inicio.total_cmp(&b.inicio));
+    let mut saida: Vec<Segmento> = Vec::new();
+    for mut s in segmentos {
+        s.texto = s.texto.trim().to_string();
+        if s.texto.is_empty() {
+            continue;
+        }
+        let minusculas = s.texto.to_lowercase();
+        if alucinacoes.iter().any(|a| minusculas.contains(a)) || sozinhos.contains(&minusculas.as_str()) {
+            continue;
+        }
+        if let Some(ultimo) = saida.last_mut() {
+            if ultimo.texto == s.texto {
+                ultimo.fim = ultimo.fim.max(s.fim);
+                continue;
+            }
+        }
+        saida.push(s);
+    }
+    saida
+}

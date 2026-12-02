@@ -196,6 +196,15 @@ jobs:
           }
           Get-Content src-tauri/tauri.windows.conf.json
 
+      - name: Testes do áudio (Media Foundation)
+        run: |
+          # O Media Foundation é do Windows (nas edições de servidor vem à parte); sem ele estes testes não têm onde correr.
+          foreach ($dll in 'mfplat.dll', 'mfreadwrite.dll') {
+            if (-not (Test-Path "$env:WINDIR\System32\$dll")) { throw "Falta o $dll: este Windows não tem o Media Foundation." }
+          }
+          # Já existem os motores em src-tauri/binaries (o tauri-build exige-os); o executável de testes não leva o Tauri.
+          cargo test -p recap --test audio_windows -- --nocapture
+
       - run: npx tauri build --bundles nsis
       - name: Verificar o tamanho do instalador
         shell: bash
