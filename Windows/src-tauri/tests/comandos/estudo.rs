@@ -343,6 +343,20 @@ fn fechar_com_uma_resposta_a_meio_pergunta_primeiro_e_sair_para_o_claude() {
     assert!(perguntar(&b, &a, "Outra?").is_err());
 }
 
+#[test]
+fn com_uma_aula_a_processar_e_uma_resposta_a_meio_o_fecho_diz_as_duas() {
+    let b = banco();
+    let (a, outra) = (pronta(&b, 1), pronta(&b, 2));
+    b.app.arranque();
+    let portao = com_portao(&b);
+    b.app.gerar_apontamentos(&s(&outra)).unwrap();
+    portao.esperar_chegada();
+    assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar"));
+    b.app.fecho_visto();
+    perguntar(&b, &a, "Porquê?").unwrap();
+    assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar+aEstudar"));
+}
+
 // ---------------------------------------------------------------------------
 // Materiais
 // ---------------------------------------------------------------------------

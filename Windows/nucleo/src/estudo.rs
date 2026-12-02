@@ -7,7 +7,7 @@
 use crate::anexos;
 use crate::biblioteca::{mesmo_caminho, Aula, Cadeira};
 use crate::claude::Bloco;
-use crate::disco::{gravar, gravar_bytes, insistir, ler_bytes, ler_perguntas, ler_texto, remover_ficheiro, trinco_do_estudo, Documento, ErroDisco, PERGUNTAS_JSON};
+use crate::disco::{gravar, gravar_bytes, insistir, ler_bytes, ler_perguntas, ler_texto, trinco_do_estudo, Documento, ErroDisco, PERGUNTAS_JSON};
 use crate::geracao::APONTAMENTOS_MD;
 use crate::lingua::Rotulos;
 use crate::materiais::{self, TAMANHO_MAXIMO_PDF};
@@ -269,11 +269,12 @@ pub fn apagar_pergunta(aula: &Path, id: Uuid) -> Result<(), ErroDisco> {
     let antes = perguntas.len();
     perguntas.retain(|p| p.id != id);
     let ficheiro = aula.join(PERGUNTAS_JSON);
-    match perguntas.len() {
-        n if n == antes => Ok(()),
-        0 => remover_ficheiro(&ficheiro),
-        _ => gravar(&ficheiro, &Documento::novo(perguntas)),
+    if perguntas.len() == antes {
+        return Ok(());
     }
+    // Sem nenhuma fica uma lista vazia, que o Mac lê como não haver: um ficheiro em falta pode ser a nuvem a trocá-lo, e as que uma
+    // resposta a caminho leu voltavam (`juntar_pergunta_a`).
+    gravar(&ficheiro, &Documento::novo(perguntas))
 }
 
 /// O documento de uma resposta pedida em PDF, sem a marca com que o Claude a começa; `None` numa resposta normal

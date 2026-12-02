@@ -297,4 +297,6 @@ export interface Juntados {
 }
 
 /** "aEditar": só falta a página gravar os apontamentos que se estão a editar. */
-export type MotivoFecho = "aProcessar" | "porGuardar" | "aEstudar" | "respostaPorGuardar" | "aEditar";
+type DaFila = "aProcessar" | "porGuardar";
+type DoEstudo = "aEstudar" | "respostaPorGuardar";
+export type MotivoFecho = DaFila | DoEstudo | `${DaFila}+${DoEstudo}` | "aEditar";

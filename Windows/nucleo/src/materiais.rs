@@ -6,7 +6,7 @@
 use crate::anexos::{self, ErroAnexo, Tipo};
 use crate::biblioteca::{alterar_aula, trinco_das_aulas};
 use crate::claude::Bloco;
-use crate::disco::{caminho_fs, falta, gravar, gravar_bytes, ler, listar, Documento, ErroDisco};
+use crate::disco::{caminho_fs, falta, gravar, gravar_bytes_novo, ler, listar, Documento, ErroDisco};
 use crate::modelos::AulaMeta;
 use crate::pdfs::{pdfs_professor, tamanho_pdfs, PdfProfessor};
 use crate::slides::apagar_paginas;
@@ -154,6 +154,16 @@ pub fn juntar_pdf(origem: &Path, aula: &Path) -> Result<u32, ErroAnexo> {
 
 /// O mesmo, com a gravação do `aula.json` à vista (para se poder testar que ela falhar não deixa nada para trás).
 pub fn juntar_pdf_com(origem: &Path, aula: &Path, gravar_meta: &dyn Fn(&Path, &AulaMeta) -> Result<(), ErroDisco>) -> Result<u32, ErroAnexo> {
+    juntar_pdf_entre(origem, aula, gravar_meta, &|_| {})
+}
+
+/// O mesmo, com um gancho que corre entre escolher o número e escrever o PDF (para testar a corrida).
+pub fn juntar_pdf_entre(
+    origem: &Path,
+    aula: &Path,
+    gravar_meta: &dyn Fn(&Path, &AulaMeta) -> Result<(), ErroDisco>,
+    entre: &dyn Fn(&Path),
+) -> Result<u32, ErroAnexo> {
     let nome_original = origem.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tamanho_origem = fs::metadata(caminho_fs(origem)).map_err(|_| ErroAnexo::NaoLido(nome_original.clone()))?.len();
     let existentes = pdfs_professor(aula, &BTreeMap::new())?;
@@ -188,20 +198,31 @@ pub fn juntar_pdf_com(origem: &Path, aula: &Path, gravar_meta: &dyn Fn(&Path, &A
         Err(e) => return Err(e.into()),
     };
 
-    let numero = existentes.iter().map(|p| p.numero).max().unwrap_or(0) + 1;
-    let pdf = PdfProfessor { numero, nome: Some(nome_original.clone()) };
     let dados = fs::read(caminho_fs(origem)).map_err(|_| ErroAnexo::NaoLido(nome_original.clone()))?;
-    // Primeiro as páginas antigas (de um PDF removido que tinha este número); só depois o PDF. Assim o PDF novo nunca
-    // existe ao lado de páginas velhas, nem depois de uma falha a meio. Se não se apagam, nada se escreveu.
-    if let Err(e) = apagar_paginas(&pdf, aula) {
-        return Err(ErroAnexo::Falhou(format!(
-            "Não foi possível apagar as imagens antigas das páginas do PDF {numero} ({e}); o PDF \"{}\" não foi juntado. Fecha o que as esteja a usar e tenta de novo.",
-            pdf.titulo()
-        )));
-    }
-    // Um ficheiro novo, não uma cópia.
-    let destino = pdf.caminho(aula);
-    gravar_bytes(&destino, &dados)?;
+    let mut numero = existentes.iter().map(|p| p.numero).max().unwrap_or(0) + 1;
+    let (pdf, destino) = loop {
+        let pdf = PdfProfessor { numero, nome: Some(nome_original.clone()) };
+        let destino = pdf.caminho(aula);
+        // Outro com este número pode ter chegado da nuvem entretanto: é dele, e as páginas também.
+        if falta(&destino) {
+            // Primeiro as páginas antigas (de um PDF removido que tinha este número); só depois o PDF. Assim o PDF novo nunca
+            // existe ao lado de páginas velhas, nem depois de uma falha a meio. Se não se apagam, nada se escreveu.
+            if let Err(e) = apagar_paginas(&pdf, aula) {
+                return Err(ErroAnexo::Falhou(format!(
+                    "Não foi possível apagar as imagens antigas das páginas do PDF {numero} ({e}); o PDF \"{}\" não foi juntado. Fecha o que as esteja a usar e tenta de novo.",
+                    pdf.titulo()
+                )));
+            }
+            entre(&destino);
+            // Um ficheiro novo, não uma cópia, e nunca por cima de outro.
+            match gravar_bytes_novo(&destino, &dados) {
+                Ok(()) => break (pdf, destino),
+                Err(ErroDisco::JaExiste) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        numero += 1;
+    };
     if let Some(mut meta) = meta {
         meta.nomes_pdfs.get_or_insert_with(BTreeMap::new).insert(pdf.ficheiro(), nome_original);
         if let Err(e) = gravar_meta(&ficheiro_meta, &meta) {

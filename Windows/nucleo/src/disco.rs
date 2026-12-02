@@ -476,8 +476,29 @@ pub(crate) fn trinco_do_estudo() -> MutexGuard<'static, ()> {
 /// Junta uma resposta às anteriores (uma que já lá esteja não se repete). Se o ficheiro existe mas não se lê (a chegar da nuvem,
 /// estragado), devolve o erro sem lhe tocar, em vez de o substituir só pela resposta nova.
 pub fn juntar_pergunta(pasta: &Path, nova: PerguntaAula) -> Result<(), ErroDisco> {
+    juntar_pergunta_a(pasta, nova, &[])
+}
+
+/// O mesmo, com as perguntas que se leram ao começar. Se o ficheiro falta e elas existiam, a nuvem está a trocá-lo: espera-se um
+/// momento e, se continuar a faltar, voltam elas, em vez de ficar só a nova.
+pub fn juntar_pergunta_a(pasta: &Path, nova: PerguntaAula, lidas: &[PerguntaAula]) -> Result<(), ErroDisco> {
+    juntar_pergunta_com(pasta, nova, lidas, &std::thread::sleep)
+}
+
+/// O mesmo, com a espera à vista (para os testes).
+pub fn juntar_pergunta_com(pasta: &Path, nova: PerguntaAula, lidas: &[PerguntaAula], esperar: &dyn Fn(Duration)) -> Result<(), ErroDisco> {
     let _trinco = trinco_do_estudo();
-    let mut perguntas = insistir(|| ler_perguntas(pasta))?;
+    let ler_todas = || insistir(|| ler::<Vec<PerguntaAula>>(&pasta.join(PERGUNTAS_JSON)));
+    let mut lido = ler_todas();
+    if matches!(lido, Err(ErroDisco::NaoExiste)) && !lidas.is_empty() {
+        esperar(ESPERA);
+        lido = ler_todas();
+    }
+    let mut perguntas = match lido {
+        Ok(d) => d.valor,
+        Err(ErroDisco::NaoExiste) => lidas.to_vec(),
+        Err(e) => return Err(e),
+    };
     if perguntas.iter().any(|p| p.id == nova.id) {
         return Ok(());
     }

@@ -60,7 +60,8 @@ pub enum Aviso {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fecho {
     Fechar,
-    /// "aProcessar", "porGuardar", "aEstudar", "respostaPorGuardar" ou "aEditar".
+    /// "aProcessar", "porGuardar", "aEstudar", "respostaPorGuardar" ou "aEditar"; com a fila e o painel Estudo ao mesmo
+    /// tempo, os dois com um "+" ("aProcessar+aEstudar").
     Perguntar(&'static str),
 }
 
@@ -201,10 +202,13 @@ impl Aplicacao {
             return Fecho::Fechar;
         }
         let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.por_guardar))));
-        // Uma resposta já paga que se perdia passa à frente de uma aula que continua quando se voltar a abrir.
+        // Os dois, se forem dois: uma aula continua quando se voltar a abrir, mas a resposta perde-se, e tem de se dizer.
         let motivo = match (motivo, self.estudo.motivo_para_nao_fechar()) {
-            (Some("aProcessar") | None, Some(m @ "respostaPorGuardar")) | (None, Some(m)) => Some(m),
-            (m, _) => m,
+            (Some("aProcessar"), Some("aEstudar")) => Some("aProcessar+aEstudar"),
+            (Some("aProcessar"), Some(_)) => Some("aProcessar+respostaPorGuardar"),
+            (Some(_), Some("aEstudar")) => Some("porGuardar+aEstudar"),
+            (Some(_), Some(_)) => Some("porGuardar+respostaPorGuardar"),
+            (m, e) => m.or(e),
         };
         // A página grava primeiro o que falta e só depois responde, ou pergunta.
         let motivo = motivo.or(self.a_editar.load(SeqCst).then_some("aEditar"));

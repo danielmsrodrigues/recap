@@ -537,6 +537,19 @@ describe("materiais", () => {
 });
 
 describe("fechar o Recap", () => {
+  it("com_uma_aula_a_processar_e_uma_resposta_a_meio_diz_as_duas_coisas", async () => {
+    await abrir();
+    for (const [motivo, resposta] of [["aProcessar+aEstudar", "ainda está a escrever"], ["aProcessar+respostaPorGuardar", "não a conseguiu guardar"]] as const) {
+      api.pedirFecho(motivo);
+      await calma();
+      expect(texto(folha())).toContain("fica na fila e continua");
+      expect(texto(folha())).toContain(resposta);
+      // O botão forte é o que não perde nada.
+      expect(texto(q(".principal", folha()!))).toBe("Ficar aqui");
+      await carregar("Ficar aqui", folha()!);
+    }
+  });
+
   it("com_uma_resposta_a_meio_ou_por_guardar_pergunta", async () => {
     await abrir();
     api.pedirFecho("aEstudar");

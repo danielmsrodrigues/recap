@@ -6,7 +6,7 @@
 
 use nucleo::aula::{abrir, ler_transcricao};
 use nucleo::claude::{ErroClaude, Esforco, Evento, Pedido as PedidoClaude};
-use nucleo::disco::{insistir, juntar_pergunta, ler_perguntas, ler_texto, ErroDisco, PERGUNTAS_JSON};
+use nucleo::disco::{insistir, juntar_pergunta_a, ler_perguntas, ler_texto, ErroDisco, PERGUNTAS_JSON};
 use nucleo::estudo::{self, blocos_exercicios, blocos_pergunta, guardar_exercicios, ler_exercicios, nova_pergunta, Citacao};
 use nucleo::geracao::{APONTAMENTOS_MD, MAX_TOKENS};
 use nucleo::prompts::{aplicar, SISTEMA_EXERCICIOS, SISTEMA_PERGUNTAS};
@@ -85,7 +85,8 @@ pub struct Estudo(Arc<Interior>);
 
 /// O que o Claude deu, pronto a guardar.
 enum Feito {
-    Resposta(Box<PerguntaAula>),
+    /// Com as perguntas que havia ao começar.
+    Resposta(Box<PerguntaAula>, Vec<PerguntaAula>),
     Exercicios(String),
 }
 
@@ -256,6 +257,7 @@ impl Interior {
         let paginas = self.servicos.paginas_pdf();
         let notas = notas.as_deref();
         // O que está na pasta tem de se ler antes de gastar um pedido: depois também não se podia guardar a resposta.
+        let mut lidas = Vec::new();
         let (sistema, conteudo, esforco) = match &p.pergunta {
             Some(pergunta) => {
                 let anteriores = insistir(|| ler_perguntas(&p.pasta))
@@ -263,7 +265,9 @@ impl Interior {
                 let anexos = estudo::anexos_anteriores(&p.pasta, &anteriores);
                 let contexto = ContextoAula::carregar_com_anexos(&aberta.aula, &aberta.cadeira, transcricao, paginas, &anexos);
                 let outras = estudo::outras_aulas(&aberta.aula, &aberta.cadeira);
-                (SISTEMA_PERGUNTAS, blocos_pergunta(&contexto, pergunta, p.citacao.as_ref(), &anteriores, notas, outras.as_deref()), Esforco::Medium)
+                let blocos = blocos_pergunta(&contexto, pergunta, p.citacao.as_ref(), &anteriores, notas, outras.as_deref());
+                lidas = anteriores;
+                (SISTEMA_PERGUNTAS, blocos, Esforco::Medium)
             }
             None => {
                 ler_exercicios(&p.pasta).map_err(|e| falha(format!("Os exercícios que já há não se conseguem ler: {e}. Tenta outra vez daqui a pouco.")))?;
@@ -287,7 +291,7 @@ impl Interior {
         }
         self.mudar(p.id, |x| x.texto.clone_from(&texto));
         Ok(match &p.pergunta {
-            Some(pergunta) => Feito::Resposta(Box::new(nova_pergunta(pergunta, &texto, p.citacao.clone()))),
+            Some(pergunta) => Feito::Resposta(Box::new(nova_pergunta(pergunta, &texto, p.citacao.clone())), lidas),
             None => Feito::Exercicios(texto),
         })
     }
@@ -296,7 +300,7 @@ impl Interior {
     fn guardar(&self, p: &Pedido, feito: &Feito) {
         loop {
             let guardado = match feito {
-                Feito::Resposta(r) => juntar_pergunta(&p.pasta, (**r).clone()),
+                Feito::Resposta(r, lidas) => juntar_pergunta_a(&p.pasta, (**r).clone(), lidas),
                 Feito::Exercicios(t) => guardar_exercicios(&p.pasta, t),
             };
             let e = match guardado {

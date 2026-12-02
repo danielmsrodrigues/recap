@@ -42,7 +42,7 @@ pub use modelos_whisper::{ErroDescarga, ModeloWhisper};
 pub use motor::{ErroMotor, MotorProcesso, Reconhecedor};
 pub use pesquisa::{procurar, Origem, Resultado};
 pub use disco::{
-    gravar, gravar_bytes, gravar_bytes_com, juntar_pergunta, ler, ler_perguntas, nome_de_pasta,
+    gravar, gravar_bytes, gravar_bytes_com, juntar_pergunta, juntar_pergunta_com, ler, ler_perguntas, nome_de_pasta,
     nome_pasta_aula, pasta_livre, criar_pasta_livre, criar_pasta_livre_com, Documento, ErroDisco, PERGUNTAS_JSON,
 };
 pub use modelos::{

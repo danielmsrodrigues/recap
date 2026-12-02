@@ -360,6 +360,49 @@ fn uma_resposta_junta_se_as_anteriores_e_so_uma_vez() {
 }
 
 #[test]
+fn com_o_ficheiro_em_falta_por_um_momento_as_anteriores_nao_se_perdem() {
+    let p = Pasta::nova();
+    let f = perguntas_do_mac(&p.0);
+    let lidas = ler_perguntas(&p.0).unwrap();
+    let do_mac = fs::read_to_string(&f).unwrap();
+    let perguntas = || ler_perguntas(&p.0).unwrap().into_iter().map(|x| x.pergunta).collect::<Vec<_>>();
+    // A nuvem tirou-o e volta a pô-lo durante a espera, já com outra: fica o que está no disco, e a nova.
+    fs::remove_file(&f).unwrap();
+    let voltou = |_| fs::write(&f, do_mac.replace("\"q\"", "\"mudada no Mac\"")).unwrap();
+    juntar_pergunta_com(&p.0, pergunta(1), &lidas, &voltou).unwrap();
+    assert_eq!(perguntas(), ["p", "mudada no Mac", "P1?"]);
+    // Não voltou: ficam as que se tinham lido, com tudo o que traziam.
+    fs::remove_file(&f).unwrap();
+    juntar_pergunta_com(&p.0, pergunta(2), &lidas, &|_| {}).unwrap();
+    assert_eq!(perguntas(), ["p", "q", "P2?"]);
+    assert!(fs::read_to_string(&f).unwrap().contains("1.50"));
+    // Nunca houve nenhuma: não se espera.
+    fs::remove_file(&f).unwrap();
+    juntar_pergunta_com(&p.0, pergunta(3), &[], &|_| panic!("não é preciso esperar")).unwrap();
+    assert_eq!(perguntas(), ["P3?"]);
+}
+
+#[test]
+fn um_pdf_chegado_do_mac_com_o_mesmo_numero_nao_se_substitui() {
+    let (p, fora) = (Pasta::nova(), Pasta::nova());
+    let a = p.caminho("Aula");
+    escrever_aula(&a, "Aula 1", dia(2026, 10, 1));
+    escrever(&fora.caminho("meu.pdf"), "%PDF-meu");
+    let chega = |destino: &Path| {
+        if destino.ends_with("slides-professor.pdf") {
+            escrever(destino, "%PDF-do-mac");
+            escrever(&a.join("slides-pdf-2/pagina-01.jpg"), "de um PDF antigo");
+        }
+    };
+    let gravar_meta = |f: &Path, m: &AulaMeta| gravar(f, &Documento::novo(m.clone()));
+    assert_eq!(materiais::juntar_pdf_entre(&fora.caminho("meu.pdf"), &a, &gravar_meta, &chega).unwrap(), 2);
+    assert_eq!(fs::read_to_string(a.join("slides-professor.pdf")).unwrap(), "%PDF-do-mac");
+    assert_eq!(fs::read_to_string(a.join("slides-professor-2.pdf")).unwrap(), "%PDF-meu");
+    assert!(!a.join("slides-pdf-2").exists());
+    assert_eq!(ler::<AulaMeta>(&a.join("aula.json")).unwrap().valor.nomes_pdfs.unwrap().get("slides-professor-2.pdf").map(String::as_str), Some("meu.pdf"));
+}
+
+#[test]
 fn respostas_ao_mesmo_tempo_ficam_todas() {
     let p = Pasta::nova();
     std::thread::scope(|s| {
@@ -379,10 +422,10 @@ fn apagar_uma_pergunta_deixa_as_outras_como_estavam() {
     apagar_pergunta(&p.0, ids[1]).unwrap();
     let texto = fs::read_to_string(&f).unwrap();
     assert!(texto.contains("a.pdf") && texto.contains("1.50") && !texto.contains("\"q\""), "{texto}");
-    // Já não estar lá não é um erro, e sem perguntas o ficheiro sai, como no Mac.
+    // Já não estar lá não é um erro. Sem perguntas fica uma lista vazia: o ficheiro em falta podia ser a nuvem a trocá-lo.
     apagar_pergunta(&p.0, ids[1]).unwrap();
     apagar_pergunta(&p.0, ids[0]).unwrap();
-    assert!(!f.exists());
+    assert_eq!(fs::read_to_string(&f).unwrap(), "[]");
     fs::write(&f, "a meio de chegar").unwrap();
     assert!(apagar_pergunta(&p.0, ids[0]).is_err());
     assert_eq!(fs::read_to_string(&f).unwrap(), "a meio de chegar");

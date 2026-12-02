@@ -161,6 +161,20 @@ export function umDeCadaVez(f: () => Promise<void>): () => Promise<void> {
   return pedir;
 }
 
+/** O que se diz ao fechar, por motivo. */
+const AO_FECHAR = {
+  aProcessar: { titulo: "Há uma aula a ser processada", paragrafo: "Se fechares o Recap agora, a aula que está a ser processada fica na fila e continua quando voltares a abrir. O que estiver a meio recomeça." },
+  porGuardar: {
+    titulo: "Há trabalho feito por guardar",
+    paragrafo: "O Recap acabou uma aula, mas não a conseguiu gravar no disco. Se fechares agora, esse trabalho perde-se: abre-a na fila e carrega em \"Tentar de novo\".",
+  },
+  aEstudar: { titulo: "Há uma resposta a meio", paragrafo: "O Claude ainda está a escrever uma resposta no painel Estudo. Se fechares agora, o que ele fez perde-se e tens de o pedir outra vez." },
+  respostaPorGuardar: {
+    titulo: "Há uma resposta por guardar",
+    paragrafo: "O Claude já acabou uma resposta, mas o Recap não a conseguiu guardar no disco. Se fechares agora, perde-se. Abre o painel Estudo dessa aula e carrega em \"Guardar agora\".",
+  },
+};
+
 export class Loja {
   e: Estado = {
     pronto: false, erro: null, arranque: null, cursos: [], curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" },
@@ -834,29 +848,18 @@ export class Loja {
       }
     }
     if (motivo === "aEditar") return responder(true)();
-    if (motivo === "aEstudar" || motivo === "respostaPorGuardar") {
-      const aMeio = motivo === "aEstudar";
-      return this.abrirFecho({
-        tipo: "confirmar", fecho: motivo, titulo: aMeio ? "Há uma resposta a meio" : "Há uma resposta por guardar",
-        paragrafos: [
-          aMeio
-            ? "O Claude ainda está a escrever, no painel Estudo. Se fechares agora, o que ele fez perde-se e tens de o pedir outra vez."
-            : "O Claude já acabou, mas o Recap não conseguiu guardar no disco o que ele escreveu. Se fechares agora, perde-se. Abre o painel Estudo dessa aula e carrega em \"Guardar agora\".",
-        ],
-        sim: "Fechar e perder", nao: "Ficar aqui", perde: true, aoSim: responder(true), aoNao: responder(false),
-      });
-    }
-    const aProcessar = motivo === "aProcessar";
+    const motivos = motivo.split("+") as (keyof typeof AO_FECHAR)[];
+    const [primeiro] = motivos;
+    const perde = motivo !== "aProcessar";
+    const doEstudo = motivos.some((m) => m === "aEstudar" || m === "respostaPorGuardar");
     this.abrirFecho({
       tipo: "confirmar",
       fecho: motivo,
-      titulo: aProcessar ? "Há uma aula a ser processada" : "Há trabalho feito por guardar",
-      paragrafos: aProcessar
-        ? ["Se fechares o Recap agora, ela fica na fila e continua quando voltares a abrir. O que estiver a meio recomeça."]
-        : ["O Recap acabou uma aula, mas não a conseguiu gravar no disco. Se fechares agora, esse trabalho perde-se: abre-a na fila e carrega em \"Tentar de novo\"."],
-      sim: "Fechar o Recap",
+      titulo: motivos.length > 1 ? "Há trabalho a meio na fila e no painel Estudo" : AO_FECHAR[primeiro].titulo,
+      paragrafos: motivos.map((m) => AO_FECHAR[m].paragrafo),
+      sim: doEstudo ? "Fechar e perder" : "Fechar o Recap",
       nao: "Ficar aqui",
-      perde: !aProcessar,
+      perde,
       aoSim: responder(true),
       aoNao: responder(false),
     });
