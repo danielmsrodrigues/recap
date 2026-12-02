@@ -29,6 +29,25 @@ struct GestaoTests {
         #expect(lib.cadeira(nome: "Cálculo")?.aulas.isEmpty == true)
     }
 
+    @Test func aListaSabeQueAulasTemPDFsEQueCadeirasTemGuia() throws {
+        let (lib, raiz) = try biblioteca()
+        defer { try? FileManager.default.removeItem(at: raiz) }
+        let com = try lib.criarAula(cadeira: "Cálculo", titulo: "Com PDF", data: .now, video: nil)
+        let sem = try lib.criarAula(cadeira: "Álgebra", titulo: "Sem PDF", data: .now, video: nil)
+        // Os apontamentos exportados também são um PDF, mas não do professor.
+        try Data("x".utf8).write(to: sem.appending(path: Disco.apontamentosPDF))
+        #expect(lib.aula(em: com)?.temPDFs == false)
+
+        try Data("x".utf8).write(to: com.appending(path: "slides-professor-2.pdf"))
+        let cadeira = try #require(lib.cadeira(nome: "Cálculo"))
+        try Data("x".utf8).write(to: FichaCadeira.urlPrograma(cadeira.pasta))
+        lib.recarregar()
+        #expect(lib.aula(em: com)?.temPDFs == true)
+        #expect(lib.aula(em: sem)?.temPDFs == false)
+        #expect(lib.cadeira(nome: "Cálculo")?.temGuia == true)
+        #expect(lib.cadeira(nome: "Álgebra")?.temGuia == false)
+    }
+
     @Test func renomearCadeiraERecusarDuplicado() throws {
         let (lib, raiz) = try biblioteca()
         defer { try? FileManager.default.removeItem(at: raiz) }
