@@ -5,12 +5,14 @@ use crate::modelos::PerguntaAula;
 use chrono::NaiveDate;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+use unicode_normalization::UnicodeNormalization;
 
 /// Ficheiro das perguntas de uma aula (um array no topo).
 pub const PERGUNTAS_JSON: &str = "perguntas.json";
@@ -61,12 +63,22 @@ impl<T> Documento<T> {
 // JSON
 // ---------------------------------------------------------------------------
 
-/// Lê um ficheiro JSON do Recap.
-pub fn ler<T: DeserializeOwned>(caminho: &Path) -> Result<Documento<T>, ErroDisco> {
-    let dados = fs::read(caminho).map_err(|e| match e.kind() {
+fn erro_de_leitura(e: io::Error) -> ErroDisco {
+    match e.kind() {
         io::ErrorKind::NotFound => ErroDisco::NaoExiste,
         _ => ErroDisco::PorLer(e.to_string()),
-    })?;
+    }
+}
+
+/// Lê um ficheiro de texto (UTF-8; o que não for válido sai como `�`, como no Mac).
+pub fn ler_texto(caminho: &Path) -> Result<String, ErroDisco> {
+    let dados = fs::read(caminho_fs(caminho)).map_err(erro_de_leitura)?;
+    Ok(String::from_utf8_lossy(&dados).into_owned())
+}
+
+/// Lê um ficheiro JSON do Recap.
+pub fn ler<T: DeserializeOwned>(caminho: &Path) -> Result<Documento<T>, ErroDisco> {
+    let dados = fs::read(caminho_fs(caminho)).map_err(erro_de_leitura)?;
     // Um BOM no início não é JSON, mas o descodificador do Mac aceita-o.
     let dados = dados.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&dados);
     let valor = serde_json::from_slice(dados).map_err(|e| ErroDisco::Json(e.to_string()))?;
@@ -88,7 +100,9 @@ pub fn gravar<T: Serialize>(caminho: &Path, documento: &Documento<T>) -> Result<
 
 /// Escreve `dados` num temporário da mesma pasta e troca-o pelo destino.
 pub fn gravar_bytes(destino: &Path, dados: &[u8]) -> Result<(), ErroDisco> {
-    gravar_bytes_com(destino, dados, &escrever_temporario, &|de, para| fs::rename(de, para), &std::thread::sleep)
+    // O temporário e a troca partem do destino já com o prefixo dos caminhos longos.
+    let destino = caminho_fs(destino);
+    gravar_bytes_com(&destino, dados, &escrever_temporario, &|de, para| fs::rename(de, para), &std::thread::sleep)
 }
 
 /// O mesmo, com os passos à vista para se poderem testar falhas sem esperar nem depender do sistema:
@@ -194,17 +208,147 @@ pub fn nome_pasta_aula(titulo: &str, data: NaiveDate) -> String {
     format!("{}_{}", data.format("%Y-%m-%d"), nome_de_pasta(titulo))
 }
 
-/// Acrescenta " (2)", " (3)"… se a pasta já existir.
+/// Acrescenta " (2)", " (3)"… se a pasta já existir. Duas formas de escrever o mesmo acento (NFC e NFD) são
+/// o mesmo nome: um disco vindo do Mac pode ter uma e o utilizador escrever a outra.
 pub fn pasta_livre(nome: &str, pai: &Path) -> PathBuf {
-    let mut candidato = pai.join(nome);
+    let ocupados: HashSet<String> = listar(pai).iter().map(|e| e.nome.nfc().collect()).collect();
+    let ocupado = |n: &str| ocupados.contains(&n.nfc().collect::<String>()) || existe(&pai.join(n));
+    let mut candidato = nome.to_string();
     let mut n = 2;
-    while candidato.exists() {
-        candidato = pai.join(format!("{nome} ({n})"));
+    while ocupado(&candidato) {
+        candidato = format!("{nome} ({n})");
         n += 1;
     }
-    candidato
+    pai.join(candidato)
 }
 
+// ---------------------------------------------------------------------------
+// Pastas e ficheiros (com o prefixo dos caminhos longos)
+// ---------------------------------------------------------------------------
+
+/// Um item de uma pasta. `caminho` é o da pasta mais o nome, sem prefixo nenhum (é o que se mostra e se guarda).
+#[derive(Debug, Clone)]
+pub struct Entrada {
+    pub nome: String,
+    pub caminho: PathBuf,
+    pub pasta: bool,
+}
+
+/// O que há numa pasta, por ordem do disco. Uma pasta que não existe ou não se lê não tem nada. As ligações
+/// seguem-se: uma ligação para uma pasta é uma pasta.
+pub fn listar(pasta: &Path) -> Vec<Entrada> {
+    let Ok(itens) = fs::read_dir(caminho_fs(pasta)) else { return Vec::new() };
+    itens
+        .filter_map(|i| i.ok())
+        .map(|i| {
+            let nome = i.file_name();
+            let caminho = pasta.join(&nome);
+            let tipo = i.file_type().ok();
+            let pasta = match tipo {
+                Some(t) if t.is_symlink() => e_pasta(&caminho),
+                Some(t) => t.is_dir(),
+                None => false,
+            };
+            Entrada { nome: nome.to_string_lossy().into_owned(), caminho, pasta }
+        })
+        .collect()
+}
+
+pub fn existe(caminho: &Path) -> bool {
+    fs::metadata(caminho_fs(caminho)).is_ok()
+}
+
+pub fn e_pasta(caminho: &Path) -> bool {
+    fs::metadata(caminho_fs(caminho)).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+pub fn e_ficheiro(caminho: &Path) -> bool {
+    fs::metadata(caminho_fs(caminho)).map(|m| m.is_file()).unwrap_or(false)
+}
+
+/// Cria a pasta e as que faltarem à volta.
+pub fn criar_pastas(caminho: &Path) -> Result<(), ErroDisco> {
+    fs::create_dir_all(caminho_fs(caminho)).map_err(|e| ErroDisco::Escrita(e.to_string()))
+}
+
+/// Apaga uma pasta, só se estiver vazia (para desfazer o que acabámos de criar).
+pub fn remover_pasta_vazia(caminho: &Path) {
+    let _ = fs::remove_dir(caminho_fs(caminho));
+}
+
+/// Hora de modificação e tamanho, para saber se um ficheiro mudou desde a última leitura.
+pub fn assinatura(caminho: &Path) -> Option<(SystemTime, u64)> {
+    let m = fs::metadata(caminho_fs(caminho)).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// A pasta de `pai` que tem este nome, escrito de qualquer das duas formas (NFC ou NFD) e, se a não houver, a
+/// que o sistema encontrar com o nome tal e qual (maiúsculas, num disco que as ignora). O nome em disco não se muda.
+pub fn filha_equivalente(pai: &Path, nome: &str) -> Option<PathBuf> {
+    let procurado: String = nome.nfc().collect();
+    let mut achada = None;
+    for e in listar(pai) {
+        if e.nome == nome {
+            return Some(e.caminho);
+        }
+        if achada.is_none() && e.nome.nfc().collect::<String>() == procurado {
+            achada = Some(e.caminho);
+        }
+    }
+    achada.or_else(|| Some(pai.join(nome)).filter(|p| existe(p)))
+}
+
+// ---------------------------------------------------------------------------
+// Caminhos longos
+// ---------------------------------------------------------------------------
+
+/// O caminho como se passa ao sistema de ficheiros: no Windows, um caminho absoluto leva o prefixo `\\?\`
+/// (e `\\?\UNC\` numa partilha de rede), que levanta o limite de 260 caracteres; no resto, fica como está.
+pub fn caminho_fs(caminho: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if caminho.is_absolute() {
+        if let Some(texto) = caminho.to_str() {
+            return PathBuf::from(prefixar_longo(texto));
+        }
+    }
+    caminho.to_path_buf()
+}
+
+/// Põe o prefixo dos caminhos longos num caminho absoluto do Windows: `C:\a` vira `\\?\C:\a` e
+/// `\\servidor\partilha\a` vira `\\?\UNC\servidor\partilha\a`. Com o prefixo o Windows deixa de normalizar o
+/// caminho (`/`, `.`, `..` e separadores repetidos passam a ser nomes a sério), por isso normaliza-se antes, aqui.
+/// O que não é absoluto, ou já tem o prefixo (`\\?\`, `\\.\`), fica como está.
+pub fn prefixar_longo(caminho: &str) -> String {
+    let b = caminho.replace('/', "\\");
+    if b.starts_with("\\\\?\\") || b.starts_with("\\\\.\\") {
+        return caminho.to_string();
+    }
+    let (prefixo, resto, base): (String, &str, usize) = if let Some(r) = b.strip_prefix("\\\\") {
+        // `\\servidor\partilha\...`: o servidor e a partilha não se podem normalizar para fora.
+        if r.split('\\').filter(|c| !c.is_empty()).count() < 2 {
+            return caminho.to_string();
+        }
+        ("\\\\?\\UNC\\".to_string(), r, 2)
+    } else {
+        let bytes = b.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+            (format!("\\\\?\\{}:\\", &b[..1]), &b[3..], 0)
+        } else {
+            return caminho.to_string();
+        }
+    };
+    let mut partes: Vec<&str> = Vec::new();
+    for c in resto.split('\\').filter(|c| !c.is_empty() && *c != ".") {
+        if c == ".." {
+            if partes.len() > base {
+                partes.pop();
+            }
+        } else {
+            partes.push(c);
+        }
+    }
+    format!("{prefixo}{}", partes.join("\\"))
+}
 // ---------------------------------------------------------------------------
 // perguntas.json
 // ---------------------------------------------------------------------------

@@ -8,5 +8,6 @@ edition = "2021"
 serde = { version = "1", features = ["derive"] }
 # arbitrary_precision: números grandes ou desconhecidos de versões novas passam sem perder dígitos.
 serde_json = { version = "1", features = ["arbitrary_precision"] }
-chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "now", "clock"] }
 uuid = { version = "1", default-features = false }
+unicode-normalization = "0.1"

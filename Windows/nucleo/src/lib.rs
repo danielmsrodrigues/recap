@@ -1,8 +1,13 @@
 //! Núcleo do Recap para Windows: lógica pura, testável em qualquer sistema.
 
+pub mod biblioteca;
 pub mod disco;
 pub mod modelos;
+pub mod pesquisa;
+pub mod texto;
 
+pub use biblioteca::{Aula, AulaPorLer, Biblioteca, Cadeira, Curso, OrganizacaoCurso, Preferencias};
+pub use pesquisa::{procurar, Origem, Resultado};
 pub use disco::{
     gravar, gravar_bytes, gravar_bytes_com, juntar_pergunta, ler, ler_perguntas, nome_de_pasta,
     nome_pasta_aula, pasta_livre, Documento, ErroDisco, PERGUNTAS_JSON,
