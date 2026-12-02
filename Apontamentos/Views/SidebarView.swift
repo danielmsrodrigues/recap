@@ -439,11 +439,8 @@ private struct LinhaAula: View {
                     RoundedRectangle(cornerRadius: 2).fill(cor).frame(width: 7, height: 7)
                     Text(([Revisao.sigla(aula.cadeira), "Aula \(numero)", DataAula.curta(aula.meta.data)] + [estado].compactMap { $0 })
                             .joined(separator: " · "))
-                    if aula.temPDFs {
-                        Image(systemName: "doc.text")
-                            .help("Tem PDFs do professor")
-                            .accessibilityLabel("Tem PDFs do professor")
-                    }
+                        .lineLimit(1)
+                    if aula.temPDFs { etiquetaPDF }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -456,6 +453,23 @@ private struct LinhaAula: View {
             }
         }
         .padding(.vertical, 3)
+    }
+
+    /// "PDF" numa etiqueta com fundo próprio: um ícone no cinzento da data não se via ao percorrer a lista.
+    private var etiquetaPDF: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "doc.text.fill")
+            Text("PDF")
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1)
+        .foregroundStyle(escolhida ? Color.white : Color.orange)
+        .background((escolhida ? Color.white : Color.orange).opacity(0.18), in: .capsule)
+        .fixedSize()
+        .help("Tem PDFs do professor")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Tem PDFs do professor")
     }
 
     /// "Por rever" numa etiqueta azul; revista, um visto verde. Na linha escolhida (fundo azul), a branco.
