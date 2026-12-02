@@ -1,0 +1,185 @@
+// O que vem do Rust (`src-tauri/src/dto.rs`), campo por campo.
+
+export interface ErroUi {
+  codigo: string;
+  mensagem: string;
+}
+
+export interface Arranque {
+  versao: string;
+  cores: { claro: string; escuro: string } | null;
+  pastaDasAulas: string;
+  avisos: string[];
+}
+
+export interface Curso {
+  /** "" para o da raiz. */
+  id: string;
+  nome: string;
+  concluido: boolean;
+  porLer: string | null;
+}
+
+export interface Semestre {
+  ano: number;
+  numero: number;
+  nome: string;
+}
+
+export interface Cadeiras {
+  curso: string;
+  cadeiras: Cadeira[];
+  organizacao: string;
+  periodo: string;
+  preferenciasPorLer: string | null;
+}
+
+export interface Cadeira {
+  nome: string;
+  pasta: string;
+  idioma: string;
+  cor: number | null;
+  semestre: Semestre;
+  temGuia: boolean;
+  porLer: string | null;
+  /** Da mais recente para a mais antiga. */
+  aulas: Aula[];
+  aulasPorLer: AulaPorLer[];
+  proximoTitulo: string;
+}
+
+export interface AulaPorLer {
+  pasta: string;
+  nome: string;
+  erro: string;
+}
+
+export interface Aula {
+  /** O caminho da pasta, que é o que a identifica. */
+  pasta: string;
+  cadeira: string;
+  titulo: string;
+  tema: string;
+  numero: number;
+  data: string;
+  criadaEm: string;
+  duracao: number | null;
+  revista: boolean;
+  temTranscricao: boolean;
+  temApontamentos: boolean;
+  temPdfs: boolean;
+}
+
+export interface AulaAberta {
+  pasta: string;
+  video: { nome: string; caminho: string; existe: boolean } | null;
+  transcricao: Transcricao | null;
+  transcricaoPorLer: string | null;
+  gerar: { pode: boolean; aviso: string | null };
+  ultimaGeracao: string | null;
+  geradaEm: string | null;
+  edicoesManuais: boolean;
+}
+
+export interface Transcricao {
+  idioma: string;
+  modelo: string;
+  duracao: number;
+  segmentos: Segmento[];
+}
+
+export interface Segmento {
+  inicio: number;
+  fim: number;
+  texto: string;
+  aluno: boolean;
+}
+
+export interface Videos {
+  videos: VideoOferecido[];
+  ignorados: number;
+}
+
+export interface VideoOferecido {
+  id: string;
+  nome: string;
+  /** `aaaa-mm-dd`. */
+  data: string;
+}
+
+export interface PedidoAula {
+  curso: string;
+  cadeira: string;
+  nova: boolean;
+  idioma: string | null;
+  titulo: string;
+  data: string;
+}
+
+export interface PedidoImportar extends PedidoAula {
+  video: string;
+  gerar: boolean;
+}
+
+export interface Importada {
+  pasta: string;
+  cadeira: string;
+}
+
+export interface Resultado {
+  pasta: string;
+  titulo: string;
+  cadeira: string;
+  origem: "titulo" | "apontamentos" | "transcricao";
+  trecho: string;
+  inicio: number | null;
+}
+
+export interface EstadoFila {
+  jobs: Job[];
+  pausa: string | null;
+  avisos: string[];
+}
+
+export type EstadoJob = "emEspera" | "aCorrer" | "pausado" | "concluido" | "cancelado" | "falhou";
+export type Fase = "pendente" | "emCurso" | "concluida" | "saltada" | "falhou";
+
+export interface Job {
+  id: string;
+  pasta: string;
+  /** O curso da aula; `null` se já não está na pasta das aulas. */
+  curso: string | null;
+  titulo: string;
+  estado: EstadoJob;
+  erro: string | null;
+  avisos: string[];
+  etapas: Etapa[];
+  texto: string;
+  gerarApontamentos: boolean;
+  soApontamentos: boolean;
+}
+
+export interface Etapa {
+  etapa: "audio" | "transcricao" | "apontamentos";
+  nome: string;
+  fase: Fase;
+  progresso: number | null;
+  detalhe: string | null;
+}
+
+export interface Preparacao {
+  claude: { pelaApi: boolean; instalado: boolean; sessao: boolean; versao: string | null; erro: string | null; pronto: boolean };
+  modelo: {
+    nome: string;
+    bytes: number;
+    descarregado: boolean;
+    progresso: number | null;
+    jaTransferidos: number;
+    pelaFila: boolean;
+    erro: string | null;
+    sugerido: boolean;
+  };
+  completa: boolean;
+}
+
+export type MotivoFecho = "aProcessar" | "porGuardar";

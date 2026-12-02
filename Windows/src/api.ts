@@ -1,0 +1,101 @@
+// Tudo o que a interface pede ao Recap: uma função por comando. Na app é o Tauri; num browser (`npm run dev`), o simulado.
+
+import type {
+  Arranque, AulaAberta, Cadeiras, Curso, ErroUi, EstadoFila, Importada, MotivoFecho, PedidoAula, PedidoImportar, Preparacao,
+  Resultado, Videos,
+} from "./tipos";
+
+/** O que o Recap manda sem se pedir. Os três primeiros só dizem "volta a perguntar". */
+export interface Eventos {
+  fila: null;
+  modelo: null;
+  "pasta-mudou": null;
+  /** Vídeos largados na janela. */
+  videos: Videos;
+  /** Há vídeos a ser arrastados por cima da janela. */
+  arrasto: boolean;
+  "fecho-pedido": MotivoFecho;
+}
+
+export interface Api {
+  ouvir<E extends keyof Eventos>(evento: E, f: (dados: Eventos[E]) => void): Promise<() => void>;
+
+  arranque(): Promise<Arranque>;
+  cursos(): Promise<Curso[]>;
+  cadeiras(curso: string): Promise<Cadeiras>;
+  atualizar(): Promise<void>;
+  aula(pasta: string): Promise<AulaAberta>;
+  marcarRevista(aula: string, revista: boolean): Promise<void>;
+  mostrarPasta(pasta: string): Promise<void>;
+  procurar(curso: string, termo: string): Promise<Resultado[]>;
+
+  criarAula(pedido: PedidoAula): Promise<string>;
+  /** Abre a janela do sistema; `null` se a pessoa desistiu. */
+  escolherVideos(): Promise<Videos | null>;
+  importarVideo(pedido: PedidoImportar): Promise<Importada>;
+  /** Abre a janela do sistema; `false` se a pessoa desistiu. */
+  localizarVideo(aula: string): Promise<boolean>;
+
+  gerarApontamentos(aula: string): Promise<void>;
+  transcrever(aula: string, gerar: boolean): Promise<void>;
+  /** `aula`: a que está aberta, para vir o texto que lhe está a chegar. */
+  filaEstado(aula: string | null): Promise<EstadoFila>;
+  filaCancelar(id: string): Promise<void>;
+  filaRepetir(id: string): Promise<void>;
+  filaRemover(id: string): Promise<void>;
+  filaRetomar(): Promise<void>;
+  filaEsquecerAvisos(): Promise<void>;
+
+  /** Com `verificar`, corre também o Claude Code para confirmar que responde (pode levar uns segundos). */
+  preparacao(verificar: boolean): Promise<Preparacao>;
+  modeloDescarregar(): Promise<void>;
+  modeloCancelar(): Promise<void>;
+
+  /** A resposta a `fecho-pedido`. */
+  fechar(sim: boolean): Promise<void>;
+}
+
+/** Qualquer erro, na forma que se mostra. Os do próprio Tauri vêm em texto e em inglês: ficam para o detalhe. */
+export function erroUi(e: unknown): ErroUi {
+  if (e && typeof e === "object" && "mensagem" in e && "codigo" in e) return e as ErroUi;
+  const detalhe = e instanceof Error ? e.message : String(e);
+  return { codigo: "inesperado", mensagem: `Erro inesperado no Recap. Tenta de novo. (${detalhe})` };
+}
+
+async function apiTauri(): Promise<Api> {
+  const [{ invoke }, { listen }] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]);
+  return {
+    ouvir: (evento, f) => listen(evento, (e) => f(e.payload as never)),
+    arranque: () => invoke("arranque"),
+    cursos: () => invoke("cursos"),
+    cadeiras: (curso) => invoke("cadeiras", { curso }),
+    atualizar: () => invoke("atualizar"),
+    aula: (pasta) => invoke("aula", { pasta }),
+    marcarRevista: (aula, revista) => invoke("marcar_revista", { aula, revista }),
+    mostrarPasta: (pasta) => invoke("mostrar_pasta", { pasta }),
+    procurar: (curso, termo) => invoke("procurar", { curso, termo }),
+    criarAula: (pedido) => invoke("criar_aula", { pedido }),
+    escolherVideos: () => invoke("escolher_videos"),
+    importarVideo: (pedido) => invoke("importar_video", { pedido }),
+    localizarVideo: (aula) => invoke("localizar_video", { aula }),
+    gerarApontamentos: (aula) => invoke("gerar_apontamentos", { aula }),
+    transcrever: (aula, gerar) => invoke("transcrever", { aula, gerar }),
+    filaEstado: (aula) => invoke("fila_estado", { aula }),
+    filaCancelar: (id) => invoke("fila_cancelar", { id }),
+    filaRepetir: (id) => invoke("fila_repetir", { id }),
+    filaRemover: (id) => invoke("fila_remover", { id }),
+    filaRetomar: () => invoke("fila_retomar"),
+    filaEsquecerAvisos: () => invoke("fila_esquecer_avisos"),
+    preparacao: (verificar) => invoke("preparacao", { verificar }),
+    modeloDescarregar: () => invoke("modelo_descarregar"),
+    modeloCancelar: () => invoke("modelo_cancelar"),
+    fechar: (sim) => invoke("fechar", { sim }),
+  };
+}
+
+export async function escolherApi(): Promise<Api> {
+  if ("__TAURI_INTERNALS__" in window) return apiTauri();
+  // Só num browser: `?caso=…` escolhe o que se vê (ver `CASOS` em simulado.ts).
+  const { criarSimulado } = await import("./simulado");
+  return criarSimulado(new URLSearchParams(location.search).get("caso") ?? "normal", { vivo: true });
+}

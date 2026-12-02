@@ -1,0 +1,643 @@
+//! O que a interface pode pedir, sem nada do Tauri (os comandos, em `comandos.rs`, só passam os pedidos para aqui).
+//!
+//! - Tudo o que lê o disco ou espera corre em threads de trabalho; a da janela só chama `pedido_de_fecho` e `terminar`.
+//! - A interface nunca manda caminhos à vontade: os das aulas e das cadeiras confirmam-se contra a pasta das aulas, e os
+//!   dos vídeos ficam do lado de cá (ela só conhece o `id` de um vídeo que o utilizador largou ou escolheu).
+//! - A `Fila` tem de se largar mesmo ao sair. Vive atrás de um trinco que se lê durante cada pedido e se esvazia uma vez,
+//!   em `terminar`; ninguém guarda outra referência a ela. O que ela avisa passa por uma thread à parte: na dela não se
+//!   pode esperar por esse trinco.
+
+use crate::definicoes::DefinicoesGuardadas;
+use crate::descargas::{Descargas, Quem};
+use crate::dto::*;
+use crate::servicos::EscolhaDeModelo;
+use crate::sistema::Sistema;
+use crate::vigia::{Proprias, Vigia};
+use chrono::{DateTime, Local, NaiveDate, TimeZone};
+use nucleo::aula::{ler_transcricao, AULA_JSON};
+use nucleo::biblioteca::{alterar_aula, mesmo_caminho};
+use nucleo::disco::{self, caminho_fs, e_ficheiro, e_pasta, gravar, insistir, ler, nome_de_pasta, ErroDisco};
+use nucleo::fila::{EstadoJob, Fila, Job};
+use nucleo::modelos::Extra;
+use nucleo::servicos::Servicos;
+use nucleo::texto::nfc;
+use nucleo::transcricao::IdiomaAula;
+use nucleo::{pode_gerar, AulaMeta, Biblioteca, Cadeira, CadeiraMeta, PodeGerar, VideoRef};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// Os vídeos que se aceitam (os do Mac; o `.mkv` o Windows também lê).
+pub const EXTENSOES: [&str; 4] = ["mp4", "mov", "m4v", "mkv"];
+/// Um segundo pedido de fecho, passado isto sem resposta ao primeiro, fecha: a página pode ter deixado de responder.
+const PACIENCIA: Duration = Duration::from_secs(2);
+
+/// O que se diz à interface: só que deve voltar a perguntar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aviso {
+    Fila,
+    Modelo,
+    PastaMudou,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fecho {
+    Fechar,
+    /// "aProcessar" ou "porGuardar".
+    Perguntar(&'static str),
+}
+
+pub struct Pecas {
+    pub definicoes: Arc<DefinicoesGuardadas>,
+    pub sistema: Arc<dyn Sistema>,
+    pub servicos: Arc<dyn Servicos>,
+    pub descargas: Arc<Descargas>,
+    pub fila_json: PathBuf,
+    pub avisar: Box<dyn Fn(Aviso) + Send + Sync>,
+}
+
+pub struct Aplicacao {
+    definicoes: Arc<DefinicoesGuardadas>,
+    sistema: Arc<dyn Sistema>,
+    servicos: Arc<dyn Servicos>,
+    descargas: Arc<Descargas>,
+    escolha: EscolhaDeModelo,
+    fila: RwLock<Option<Fila>>,
+    proprias: Arc<Proprias>,
+    vigia: Vigia,
+    /// Os vídeos oferecidos e ainda não importados, pelo `id`.
+    videos: Mutex<HashMap<String, PathBuf>>,
+    proximo_video: AtomicU64,
+    recuperada: AtomicBool,
+    pagina_pronta: AtomicBool,
+    fecho_pedido: Mutex<Option<Instant>>,
+}
+
+type R<T> = Result<T, ErroUi>;
+
+fn trancar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn do_disco(o_que: &str, e: ErroDisco) -> ErroUi {
+    ErroUi::novo("disco", format!("{o_que}: {e}."))
+}
+
+fn caminho_recusado() -> ErroUi {
+    ErroUi::novo("caminho", "Esta pasta já não está na pasta das aulas. Carrega em F5 para atualizar a lista.")
+}
+
+impl Aplicacao {
+    pub fn nova(p: Pecas) -> Arc<Aplicacao> {
+        let avisar: Arc<dyn Fn(Aviso) + Send + Sync> = Arc::from(p.avisar);
+        let (da_fila, sinais) = channel();
+        let fila = Fila::nova(p.fila_json, p.servicos.clone(), Box::new(move || {
+            // Sem ninguém do outro lado, a app está a fechar.
+            let _ = da_fila.send(());
+        }));
+        let do_modelo = avisar.clone();
+        p.descargas.ao_mudar(Arc::new(move || do_modelo(Aviso::Modelo)));
+        let proprias: Arc<Proprias> = Arc::default();
+        Arc::new_cyclic(|eu: &Weak<Aplicacao>| {
+            let (para_a_vigia, para_avisar) = (eu.clone(), eu.clone());
+            let da_pasta = avisar.clone();
+            let vigia = Vigia::nova(
+                proprias.clone(),
+                Box::new(move |caminho| para_a_vigia.upgrade().is_some_and(|a| a.a_fila_esta_em(caminho))),
+                Box::new(move || da_pasta(Aviso::PastaMudou)),
+            );
+            let _ = std::thread::Builder::new().name("recap-avisos".into()).spawn(move || passar_avisos(sinais, para_avisar, &*avisar));
+            Aplicacao {
+                escolha: EscolhaDeModelo::nova(p.definicoes.clone(), p.sistema.clone()),
+                definicoes: p.definicoes,
+                sistema: p.sistema,
+                servicos: p.servicos,
+                descargas: p.descargas,
+                fila: RwLock::new(Some(fila)),
+                proprias,
+                vigia,
+                videos: Mutex::default(),
+                proximo_video: AtomicU64::new(1),
+                recuperada: AtomicBool::new(false),
+                pagina_pronta: AtomicBool::new(false),
+                fecho_pedido: Mutex::default(),
+            }
+        })
+    }
+
+    // MARK: Abrir e fechar
+
+    /// Ao abrir, numa thread de trabalho: lê as definições e retoma a fila guardada.
+    pub fn arrancar(&self) {
+        // Se as definições não se leem agora, quem pedir as aulas vê o erro e volta a tentar.
+        let _ = self.biblioteca();
+    }
+
+    /// O primeiro pedido da página.
+    pub fn arranque(&self) -> ArranqueDto {
+        self.pagina_pronta.store(true, SeqCst);
+        let _ = self.definicoes.carregar();
+        ArranqueDto {
+            versao: nucleo::VERSAO.to_string(),
+            cores: self.sistema.cores(),
+            pasta_das_aulas: texto(&self.definicoes.raiz()),
+            avisos: self.definicoes.aviso().into_iter().collect(),
+        }
+    }
+
+    /// Alguém quer fechar a janela. Responde logo (corre na thread dela).
+    pub fn pedido_de_fecho(&self) -> Fecho {
+        if !self.pagina_pronta.load(SeqCst) {
+            return Fecho::Fechar;
+        }
+        let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.erro.as_deref()))));
+        let Some(motivo) = motivo else { return Fecho::Fechar };
+        let mut pedido = trancar(&self.fecho_pedido);
+        if pedido.is_some_and(|p| p.elapsed() >= PACIENCIA) {
+            return Fecho::Fechar;
+        }
+        pedido.get_or_insert_with(Instant::now);
+        Fecho::Perguntar(motivo)
+    }
+
+    /// O que a pessoa respondeu. `true`: é para fechar.
+    pub fn fechar(&self, sim: bool) -> bool {
+        *trancar(&self.fecho_pedido) = None;
+        sim
+    }
+
+    /// Ao sair: larga a fila, que guarda o trabalho a meio e para o motor e o Claude (até 5 s).
+    pub fn terminar(&self) {
+        self.vigia.largar();
+        self.descargas.cancelar();
+        let fila = self.fila.write().unwrap_or_else(PoisonError::into_inner).take();
+        // Fora do trinco: quem avisa pode estar à espera dele.
+        drop(fila);
+    }
+
+    // MARK: A pasta das aulas
+
+    /// Sem definições lidas não se mexe em nada: a pasta podia ser outra.
+    fn biblioteca(&self) -> R<Biblioteca> {
+        self.definicoes.carregar().map_err(|e| {
+            ErroUi::novo("definicoes", format!("As definições do Recap não se conseguem ler agora ({e}). Tenta daqui a pouco, com F5."))
+        })?;
+        if !self.recuperada.swap(true, SeqCst) {
+            self.com_fila(|f| drop(f.recuperar()))?;
+        }
+        Ok(Biblioteca::abrir(self.definicoes.raiz()))
+    }
+
+    pub fn cursos(&self) -> R<Vec<CursoDto>> {
+        let b = self.biblioteca()?;
+        let cursos = b.cursos().map_err(|e| do_disco("Não foi possível ler a pasta das aulas", e))?;
+        self.vigia.vigiar(b.raiz());
+        Ok(cursos.into_iter().map(CursoDto::de).collect())
+    }
+
+    pub fn cadeiras(&self, curso: &str) -> R<CadeirasDto> {
+        let b = self.biblioteca()?;
+        let cadeiras = b.cadeiras(curso).map_err(|e| do_disco("Não foi possível ler as cadeiras", e))?;
+        Ok(CadeirasDto::de(curso, cadeiras, &b.preferencias(curso)))
+    }
+
+    /// O F5: volta a pôr a vigia, que pode ter-se perdido.
+    pub fn atualizar(&self) {
+        self.vigia.largar();
+    }
+
+    /// A pasta de uma aula desta biblioteca, ou erro. Só serve `<curso>/<cadeira>/<aula>`, sem desvios pelo caminho.
+    fn validar_aula(&self, b: &Biblioteca, caminho: &str) -> R<PathBuf> {
+        let p = limpar_caminho(caminho).ok_or_else(caminho_recusado)?;
+        let dentro = p.parent().is_some_and(|c| !e_do_sistema(c)) && b.curso_da_aula(&p).is_some();
+        if dentro && e_pasta(&p) {
+            Ok(p)
+        } else {
+            Err(caminho_recusado())
+        }
+    }
+
+    fn validar_cadeira(&self, b: &Biblioteca, caminho: &str) -> R<PathBuf> {
+        let p = limpar_caminho(caminho).ok_or_else(caminho_recusado)?;
+        let dentro = !e_do_sistema(&p) && b.curso_da_aula(&p.join("aula")).is_some();
+        if dentro && e_pasta(&p) {
+            Ok(p)
+        } else {
+            Err(caminho_recusado())
+        }
+    }
+
+    pub fn aula(&self, pasta: &str) -> R<AulaAbertaDto> {
+        let b = self.biblioteca()?;
+        let p = self.validar_aula(&b, pasta)?;
+        let meta = self.ler_aula(&p)?;
+        let (transcricao, por_ler) = match ler_transcricao(&p) {
+            Ok(t) => (t.map(TranscricaoDto::de), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let gerar = pode_gerar(&p, p.parent().unwrap_or(&p));
+        let ultima = meta.geracoes.last();
+        Ok(AulaAbertaDto {
+            pasta: pasta.to_string(),
+            video: meta.video.as_ref().map(|v| VideoDto { nome: nome_do_video(&v.caminho), existe: e_ficheiro(Path::new(&v.caminho)), caminho: v.caminho.clone() }),
+            transcricao,
+            transcricao_por_ler: por_ler,
+            gerar: GerarDto { pode: gerar != PodeGerar::NaoTemGuiaDoMac, aviso: gerar.mensagem().map(String::from) },
+            ultima_geracao: ultima.map(|g| g.resumo()),
+            gerada_em: ultima.map(|g| iso(g.data)),
+            edicoes_manuais: meta.editado_em.is_some_and(|e| ultima.is_none_or(|g| e > g.data)),
+        })
+    }
+
+    fn ler_aula(&self, pasta: &Path) -> R<AulaMeta> {
+        let lida = insistir(|| ler::<AulaMeta>(&pasta.join(AULA_JSON)));
+        Ok(lida.map_err(|e| do_disco("Não foi possível ler esta aula", e))?.valor)
+    }
+
+    pub fn marcar_revista(&self, aula: &str, revista: bool) -> R<()> {
+        let b = self.biblioteca()?;
+        let p = self.validar_aula(&b, aula)?;
+        b.marcar_revista(&p, revista).map_err(|e| do_disco("Não foi possível guardar", e))?;
+        self.proprias.registar(&p.join(AULA_JSON));
+        Ok(())
+    }
+
+    /// Uma aula ou uma cadeira, no Explorador.
+    pub fn mostrar_pasta(&self, caminho: &str) -> R<()> {
+        let b = self.biblioteca()?;
+        let p = self.validar_aula(&b, caminho).or_else(|_| self.validar_cadeira(&b, caminho))?;
+        self.sistema.mostrar_pasta(&p).map_err(|e| ErroUi::novo("pasta", format!("Não foi possível abrir a pasta: {e}.")))
+    }
+
+    pub fn procurar(&self, curso: &str, termo: &str) -> R<Vec<ResultadoDto>> {
+        let b = self.biblioteca()?;
+        let cadeiras = b.cadeiras(curso).map_err(|e| do_disco("Não foi possível ler as cadeiras", e))?;
+        let aulas: Vec<_> = cadeiras.into_iter().flat_map(|c| c.aulas).collect();
+        let por_pasta: HashMap<&Path, _> = aulas.iter().map(|a| (a.pasta.as_path(), a)).collect();
+        let resultados = nucleo::procurar(&aulas, termo);
+        Ok(resultados
+            .into_iter()
+            .filter_map(|r| {
+                let a = por_pasta.get(r.aula.as_path())?;
+                Some(ResultadoDto {
+                    pasta: texto(&r.aula),
+                    titulo: a.meta.titulo.clone(),
+                    cadeira: a.cadeira.clone(),
+                    origem: origem(r.origem).to_string(),
+                    trecho: r.trecho,
+                    inicio: r.inicio,
+                })
+            })
+            .collect())
+    }
+
+    // MARK: Importar
+
+    /// Guarda os vídeos que o utilizador largou ou escolheu e dá-lhes um `id`.
+    pub fn oferecer_videos(&self, caminhos: Vec<PathBuf>) -> VideosDto {
+        let total = caminhos.len();
+        let aceites: Vec<PathBuf> = caminhos.into_iter().filter(|c| e_video(c)).collect();
+        let ignorados = (total - aceites.len()) as u32;
+        let mut guardados = trancar(&self.videos);
+        let videos = aceites.into_iter().map(|c| {
+            let id = format!("v{}", self.proximo_video.fetch_add(1, SeqCst));
+            let nome = c.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let data = data_do_ficheiro(&c).unwrap_or_else(Local::now).format("%Y-%m-%d").to_string();
+            guardados.insert(id.clone(), c);
+            VideoOferecidoDto { id, nome, data }
+        });
+        VideosDto { videos: videos.collect(), ignorados }
+    }
+
+    pub fn importar_video(&self, p: PedidoImportar) -> R<ImportadaDto> {
+        let b = self.biblioteca()?;
+        // Sai já da lista: carregar duas vezes no botão não cria duas aulas. Se algo falhar, volta.
+        let video = trancar(&self.videos)
+            .remove(&p.video)
+            .ok_or_else(|| ErroUi::novo("video", "Este vídeo já não está à espera. Escolhe-o outra vez."))?;
+        let feita = self.importar(&b, &p, &video);
+        if feita.is_err() {
+            trancar(&self.videos).insert(p.video, video);
+        }
+        feita
+    }
+
+    fn importar(&self, b: &Biblioteca, p: &PedidoImportar, video: &Path) -> R<ImportadaDto> {
+        let titulo = titulo_valido(&p.titulo)?;
+        let data = data_da_aula(&p.data, data_do_ficheiro(video))?;
+        let idioma = idioma_da_cadeira(p.nova, p.idioma.as_deref())?;
+        self.confirmar_video(video)?;
+        let cadeira = self.cadeira_para(b, &p.curso, &p.cadeira, idioma)?;
+        let pasta = self.criar(b, &p.curso, &cadeira, &titulo, data, Some(video))?;
+        self.com_fila(|f| f.juntar(Job::novo(pasta.clone(), &titulo, Some(video.to_path_buf()), p.gerar)))?;
+        Ok(ImportadaDto { pasta: texto(&pasta), cadeira })
+    }
+
+    /// Uma aula sem vídeo.
+    pub fn criar_aula(&self, p: PedidoAula) -> R<String> {
+        let b = self.biblioteca()?;
+        let titulo = titulo_valido(&p.titulo)?;
+        let data = data_da_aula(&p.data, None)?;
+        let idioma = idioma_da_cadeira(p.nova, p.idioma.as_deref())?;
+        let cadeira = self.cadeira_para(&b, &p.curso, &p.cadeira, idioma)?;
+        Ok(texto(&self.criar(&b, &p.curso, &cadeira, &titulo, data, None)?))
+    }
+
+    /// Antes de criar seja o que for, confirma-se que o Windows consegue ler o som do vídeo.
+    fn confirmar_video(&self, video: &Path) -> R<()> {
+        self.servicos.abrir_audio(video).map(drop).map_err(|e| ErroUi::novo("video", e.to_string()))
+    }
+
+    /// O nome da cadeira onde pôr a aula: uma que exista ou, com um `idioma`, uma acabada de criar.
+    fn cadeira_para(&self, b: &Biblioteca, curso: &str, nome: &str, idioma: Option<IdiomaAula>) -> R<String> {
+        let nao_le = |e| do_disco("Não foi possível ler as cadeiras", e);
+        let nome = nome.trim();
+        if nome.is_empty() {
+            return Err(ErroUi::novo("cadeira", "Falta o nome da cadeira."));
+        }
+        let cadeiras = b.cadeiras(curso).map_err(nao_le)?;
+        let Some(idioma) = idioma else {
+            let igual = |c: &Cadeira| nfc(&c.nome) == nfc(nome);
+            return cadeiras.into_iter().find(igual).map(|c| c.nome).ok_or_else(|| ErroUi::novo("cadeira", format!("A cadeira \"{nome}\" já não existe. Escolhe outra.")));
+        };
+        let procurado = nfc(&nome_de_pasta(nome)).to_lowercase();
+        if let Some(c) = cadeiras.iter().find(|c| nfc(&c.nome).to_lowercase() == procurado) {
+            return Err(ErroUi::novo("cadeiraExiste", format!("Já tens a cadeira \"{}\". Escolhe-a na lista.", c.nome)));
+        }
+        let pasta = b.criar_cadeira(curso, nome).map_err(|e| do_disco("Não foi possível criar a cadeira", e))?;
+        // A língua entra antes de haver aulas. Sem ela a cadeira não fica: transcrevia-se na do curso.
+        let ficheiro = pasta.join("cadeira.json");
+        let posta = ler::<CadeiraMeta>(&ficheiro).and_then(|mut d| {
+            d.valor.idioma = Some(idioma.codigo().to_string());
+            gravar(&ficheiro, &d)
+        });
+        if let Err(e) = posta {
+            let _ = disco::remover_ficheiro(&ficheiro);
+            disco::remover_pasta_vazia(&pasta);
+            return Err(do_disco("Não foi possível criar a cadeira", e));
+        }
+        Ok(nfc(&pasta.file_name().unwrap_or_default().to_string_lossy()))
+    }
+
+    fn criar(&self, b: &Biblioteca, curso: &str, cadeira: &str, titulo: &str, data: DateTime<Local>, video: Option<&Path>) -> R<PathBuf> {
+        let pasta = b.criar_aula(curso, cadeira, titulo, data, video).map_err(|e| do_disco("Não foi possível criar a aula", e))?;
+        self.proprias.registar(&pasta);
+        if let Some(da_cadeira) = pasta.parent() {
+            self.proprias.registar_pasta(da_cadeira);
+            self.proprias.registar(&da_cadeira.join("cadeira.json"));
+        }
+        Ok(pasta)
+    }
+
+    // MARK: A aula na fila
+
+    pub fn gerar_apontamentos(&self, aula: &str) -> R<()> {
+        let b = self.biblioteca()?;
+        let p = self.validar_aula(&b, aula)?;
+        if let m @ PodeGerar::NaoTemGuiaDoMac = pode_gerar(&p, p.parent().unwrap_or(&p)) {
+            return Err(ErroUi::novo("guiaDoMac", m.mensagem().unwrap_or_default()));
+        }
+        let titulo = self.ler_aula(&p)?.titulo;
+        self.com_fila(|f| f.juntar(Job::so_apontamentos(p, &titulo))).map(|_| ())
+    }
+
+    /// Uma aula com vídeo e sem transcrição volta à fila.
+    pub fn transcrever(&self, aula: &str, gerar: bool) -> R<()> {
+        let b = self.biblioteca()?;
+        let p = self.validar_aula(&b, aula)?;
+        let titulo = self.ler_aula(&p)?.titulo;
+        self.com_fila(|f| f.juntar(Job::novo(p, &titulo, None, gerar))).map(|_| ())
+    }
+
+    /// O vídeo da aula mudou de sítio, ou é outro. Se ela estava na fila por acabar, recomeça.
+    pub fn religar_video(&self, aula: &str, video: PathBuf) -> R<()> {
+        let b = self.biblioteca()?;
+        let p = self.validar_aula(&b, aula)?;
+        if !e_video(&video) {
+            return Err(ErroUi::novo("video", so_videos()));
+        }
+        self.confirmar_video(&video)?;
+        let caminho = texto(&video);
+        alterar_aula(&p, |m| m.video = Some(VideoRef { caminho, bookmark: None, extra: Extra::new() }))
+            .map_err(|e| do_disco("Não foi possível guardar o novo caminho do vídeo", e))?;
+        self.proprias.registar(&p.join(AULA_JSON));
+        self.com_fila(|f| {
+            let parado = |e| matches!(e, EstadoJob::Falhou);
+            if let Some(j) = f.estado().into_iter().find(|j| mesmo_caminho(&j.pasta_aula, &p) && parado(j.estado)) {
+                f.repetir(j.id);
+            }
+        })
+    }
+
+    // MARK: A fila
+
+    fn com_fila<T>(&self, f: impl FnOnce(&Fila) -> T) -> R<T> {
+        match &*self.fila.read().unwrap_or_else(PoisonError::into_inner) {
+            Some(fila) => Ok(f(fila)),
+            None => Err(ErroUi::novo("fechar", "O Recap está a fechar.")),
+        }
+    }
+
+    /// Como vai a fila. O texto dos apontamentos a chegar só vem para a aula pedida: são dezenas de KB, várias vezes por
+    /// segundo.
+    pub fn fila_estado(&self, aula: Option<&str>) -> R<EstadoFilaDto> {
+        let b = Biblioteca::abrir(self.definicoes.raiz());
+        let (jobs, pausa, avisos) = self.com_fila(|f| (f.estado(), f.pausa(), f.avisos()))?;
+        let aula = aula.map(Path::new);
+        let jobs = jobs.into_iter().map(|j| {
+            let (curso, com_texto) = (b.curso_da_aula(&j.pasta_aula), aula.is_some_and(|a| mesmo_caminho(a, &j.pasta_aula)));
+            JobDto::de(j, curso, com_texto)
+        });
+        Ok(EstadoFilaDto { jobs: jobs.collect(), pausa, avisos })
+    }
+
+    fn com_job(&self, id: &str, f: impl FnOnce(&Fila, Uuid)) -> R<()> {
+        let id = Uuid::parse_str(id).map_err(|_| ErroUi::novo("fila", "Este trabalho já não está na fila."))?;
+        self.com_fila(|fila| f(fila, id))
+    }
+
+    pub fn fila_cancelar(&self, id: &str) -> R<()> {
+        self.com_job(id, |f, id| f.cancelar(id))
+    }
+    pub fn fila_repetir(&self, id: &str) -> R<()> {
+        self.com_job(id, |f, id| f.repetir(id))
+    }
+    pub fn fila_remover(&self, id: &str) -> R<()> {
+        self.com_job(id, |f, id| f.remover(id))
+    }
+    pub fn fila_retomar(&self) -> R<()> {
+        self.com_fila(|f| f.retomar())
+    }
+    pub fn fila_esquecer_avisos(&self) -> R<()> {
+        self.com_fila(|f| f.esquecer_avisos())
+    }
+
+    fn a_correr(&self) -> Vec<PathBuf> {
+        self.com_fila(|f| f.estado()).unwrap_or_default().into_iter().filter(|j| j.estado == EstadoJob::ACorrer).map(|j| j.pasta_aula).collect()
+    }
+
+    fn a_fila_esta_em(&self, caminho: &Path) -> bool {
+        self.a_correr().iter().any(|p| caminho.starts_with(p))
+    }
+
+    // MARK: Preparar o Recap
+
+    /// O que falta para transcrever e gerar. Com `verificar`, corre também o `claude --version` (até 10 s) e, se estiver
+    /// tudo bem com ele, retomam-se os apontamentos que o esperavam.
+    pub fn preparacao(&self, verificar: bool) -> R<PreparacaoDto> {
+        self.biblioteca()?;
+        let d = self.definicoes.atuais();
+        let claude = self.preparar_claude(&d.caminho_claude, d.pela_api(), verificar);
+        if verificar && claude.pronto && self.com_fila(|f| f.pausa())?.is_some() {
+            self.com_fila(|f| f.retomar())?;
+        }
+        let escolhido = d.modelo_escolhido();
+        let modelo = self.escolha.atual();
+        let em_curso = self.descargas.em_curso().filter(|c| c.modelo == modelo);
+        let descarregado = self.descargas.esta_descarregado(modelo);
+        let modelo = PrepararModeloDto {
+            nome: modelo.nome().to_string(),
+            bytes: modelo.bytes() as f64,
+            descarregado,
+            progresso: em_curso.map(|c| f64::from(c.progresso)).or(self.descargas.pedido().then_some(0.0)),
+            ja_transferidos: self.descargas.ja_transferido(modelo) as f64,
+            pela_fila: em_curso.is_some_and(|c| c.quem == Quem::Fila),
+            erro: self.descargas.erro(),
+            sugerido: escolhido.is_none(),
+        };
+        Ok(PreparacaoDto { completa: claude.pronto && descarregado, claude, modelo })
+    }
+
+    fn preparar_claude(&self, caminho: &str, pela_api: bool, verificar: bool) -> PrepararClaudeDto {
+        if pela_api {
+            // Com uma chave não há nada a instalar: se falta a chave, é o próprio Claude que o diz.
+            let erro = self.servicos.claude().err().map(|e| e.to_string());
+            return PrepararClaudeDto { pela_api, instalado: true, sessao: erro.is_none(), versao: None, pronto: erro.is_none(), erro };
+        }
+        let claude = self.sistema.procurar_claude(caminho);
+        let instalado = claude.is_some();
+        let sessao = instalado && self.sistema.sessao_do_claude();
+        let mut dto = PrepararClaudeDto { pela_api, instalado, sessao, versao: None, erro: None, pronto: instalado && sessao };
+        if let (Some(claude), true) = (claude, verificar) {
+            dto.versao = self.sistema.versao_do_claude(&claude);
+            if dto.versao.is_none() {
+                dto.pronto = false;
+                dto.erro = Some(format!("O Claude Code está em {} mas não respondeu. Volta a instalá-lo.", claude.display()));
+            }
+        }
+        dto
+    }
+
+    pub fn modelo_descarregar(self: &Arc<Self>) -> R<()> {
+        self.biblioteca()?;
+        let eu = Arc::downgrade(self);
+        self.descargas.comecar(self.escolha.atual(), move |modelo| {
+            if let Some(eu) = eu.upgrade() {
+                eu.escolha.fixar(modelo);
+            }
+        });
+        Ok(())
+    }
+
+    pub fn modelo_cancelar(&self) {
+        self.descargas.cancelar();
+    }
+}
+
+/// A thread entre a fila e a interface: junta os avisos que se acumularam e, quando um trabalho deixa de correr, regista o
+/// que ele escreveu, para a vigia não o tomar por uma mudança de fora.
+fn passar_avisos(sinais: Receiver<()>, app: Weak<Aplicacao>, avisar: &(dyn Fn(Aviso) + Send + Sync)) {
+    let mut antes: HashSet<PathBuf> = HashSet::new();
+    while sinais.recv().is_ok() {
+        while sinais.try_recv().is_ok() {}
+        let Some(app) = app.upgrade() else { return };
+        let agora: HashSet<PathBuf> = app.a_correr().into_iter().collect();
+        antes.difference(&agora).for_each(|p| app.proprias.registar(p));
+        antes = agora;
+        drop(app);
+        avisar(Aviso::Fila);
+    }
+}
+
+/// Porque é que se deve perguntar antes de fechar, se for caso disso, pelo estado e pelo erro de cada trabalho.
+pub fn motivo_de<'a>(jobs: impl Iterator<Item = (EstadoJob, Option<&'a str>)>) -> Option<&'static str> {
+    // Trabalho feito que o disco não deixou gravar só existe em memória (a fila di-lo no erro).
+    let por_guardar = |erro: &str| erro.contains("não se perdeu") || erro.contains("não se perderam");
+    let mut motivo = None;
+    for (estado, erro) in jobs {
+        match estado {
+            EstadoJob::Falhou if erro.is_some_and(por_guardar) => return Some("porGuardar"),
+            EstadoJob::ACorrer => motivo = Some("aProcessar"),
+            _ => {}
+        }
+    }
+    motivo
+}
+
+/// O caminho sem nada que o desvie: absoluto, sem `..`, e sem escondidos nem `:` (fluxos do NTFS) nos dois últimos nomes.
+fn limpar_caminho(caminho: &str) -> Option<PathBuf> {
+    let p = Path::new(caminho);
+    if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) || caminho.contains('\0') {
+        return None;
+    }
+    let p: PathBuf = p.components().collect();
+    let nomes: Vec<String> = p.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (nomes.len() == 2 && nomes.iter().all(|n| !n.starts_with('.') && !n.contains(':'))).then_some(p)
+}
+
+/// A pasta `_recap`, que não é uma cadeira.
+fn e_do_sistema(p: &Path) -> bool {
+    p.file_name().is_none_or(|n| n.to_string_lossy().to_lowercase() == "_recap")
+}
+
+fn so_videos() -> String {
+    "Só são aceites vídeos .mp4, .mov, .m4v ou .mkv.".to_string()
+}
+
+fn e_video(p: &Path) -> bool {
+    let extensao = p.extension().map(|e| e.to_string_lossy().to_lowercase());
+    extensao.is_some_and(|e| EXTENSOES.contains(&e.as_str())) && e_ficheiro(p)
+}
+
+/// O nome do ficheiro, venha o caminho do Mac ou do Windows.
+fn nome_do_video(caminho: &str) -> String {
+    caminho.rsplit(['/', '\\']).next().unwrap_or(caminho).to_string()
+}
+
+/// O dia da gravação: o mais antigo entre a criação e a última alteração (copiar um vídeo dá-lhe uma criação nova).
+fn data_do_ficheiro(p: &Path) -> Option<DateTime<Local>> {
+    let m = std::fs::metadata(caminho_fs(p)).ok()?;
+    [m.created(), m.modified()].into_iter().flatten().min().map(DateTime::from)
+}
+
+fn titulo_valido(t: &str) -> R<String> {
+    let t = t.trim();
+    if t.is_empty() {
+        Err(ErroUi::novo("titulo", "Falta o título da aula."))
+    } else {
+        Ok(t.to_string())
+    }
+}
+
+/// Se o dia é o do ficheiro, vale também a hora dele (é ela que ordena as aulas do mesmo dia); senão, o meio-dia.
+fn data_da_aula(dia: &str, do_ficheiro: Option<DateTime<Local>>) -> R<DateTime<Local>> {
+    let erro = || ErroUi::novo("data", "A data da aula não é válida.");
+    let dia = NaiveDate::parse_from_str(dia, "%Y-%m-%d").map_err(|_| erro())?;
+    match do_ficheiro {
+        Some(d) if d.date_naive() == dia => Ok(d),
+        _ => dia.and_hms_opt(12, 0, 0).and_then(|d| Local.from_local_datetime(&d).earliest()).ok_or_else(erro),
+    }
+}
+
+/// A língua de uma cadeira nova, que é obrigatória; `None` para uma que já existe.
+fn idioma_da_cadeira(nova: bool, idioma: Option<&str>) -> R<Option<IdiomaAula>> {
+    if !nova {
+        return Ok(None);
+    }
+    let i = idioma.and_then(|c| IdiomaAula::TODOS.into_iter().find(|i| i.codigo() == c));
+    i.map(Some).ok_or_else(|| ErroUi::novo("idioma", "Diz em que língua são dadas as aulas desta cadeira."))
+}

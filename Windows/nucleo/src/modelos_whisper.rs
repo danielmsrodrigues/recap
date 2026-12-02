@@ -167,6 +167,11 @@ pub fn esta_descarregado_ficheiro(f: &Ficheiro, pasta: &Path) -> bool {
     fs::metadata(pasta.join(f.nome)).map(|m| m.is_file() && m.len() == f.bytes).unwrap_or(false)
 }
 
+/// Os bytes que já vieram de uma transferência a meio; 0 se não há nenhuma.
+pub fn ja_transferido(modelo: ModeloWhisper, pasta: &Path) -> u64 {
+    fs::metadata(caminho_parcial(&modelo.info(), pasta)).map_or(0, |m| m.len())
+}
+
 /// Apaga o modelo e o que sobrou de uma transferência a meio. O que não existe não é erro.
 pub fn apagar(modelo: ModeloWhisper, pasta: &Path) -> io::Result<()> {
     let f = modelo.info();

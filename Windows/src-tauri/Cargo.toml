@@ -14,6 +14,16 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "~2.13", features = [] }
 nucleo = { path = "../nucleo" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "now", "clock"] }
+uuid = { version = "1", default-features = false }
+# Uma só janela do Recap: a segunda vez que se abre, aparece a primeira.
+tauri-plugin-single-instance = "2.5"
+# Vigiar a pasta das aulas (no Windows, ReadDirectoryChangesW).
+notify = "9"
+# A janela do sistema para escolher vídeos, aberta do lado do Rust: a página nunca vê nem manda caminhos de ficheiros.
+rfd = { version = "0.18", default-features = false }
 
 # Media Foundation (tirar o áudio dos vídeos sem ffmpeg) e Windows.Data.Pdf (desenhar as páginas dos PDFs). A versão é
 # a que o Tauri já traz no Cargo.lock.
@@ -23,14 +33,22 @@ windows = { version = "0.62", features = [
     "Foundation",
     "Storage_Streams",
     "UI",
+    "UI_ViewManagement",
     "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
     "Win32_System_Variant",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
 # Só para os testes das páginas dos PDFs lerem o JPEG que sai (a mesma versão do núcleo).
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# `test`: a ponte do Tauri com uma janela fingida, para ver os números a passar por ela a sério.
+tauri = { version = "~2.13", features = ["test"] }

@@ -1,2 +1,5 @@
-const raiz = document.getElementById("app");
-if (raiz) raiz.textContent = "Recap";
+import "./estilo.css";
+import { escolherApi } from "./api";
+import { montar } from "./app";
+
+void escolherApi().then((api) => montar(document.getElementById("app")!, api));
