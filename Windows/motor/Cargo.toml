@@ -1,0 +1,23 @@
+[package]
+name = "recap-motor"
+version = "0.1.0"
+description = "Recap: motor do Whisper, corre num processo à parte (não pode deitar abaixo a app)"
+edition = "2021"
+publish = false
+
+# Um só código-fonte, duas compilações: sem funcionalidades é o motor de processador
+# (`recap-motor-cpu.exe`); com `vulkan` é o da placa gráfica (`recap-motor-vulkan.exe`).
+[[bin]]
+name = "recap-motor"
+path = "src/main.rs"
+
+[features]
+default = []
+vulkan = ["whisper-rs/vulkan"]
+
+[dependencies]
+nucleo = { path = "../nucleo" }
+# Versão fixa: o whisper.cpp que vem dentro dela é o que foi testado.
+whisper-rs = { version = "=0.16.0", default-features = false }
+# Núcleos físicos, para escolher quantos fios usar.
+num_cpus = "1"

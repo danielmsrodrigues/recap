@@ -2,18 +2,138 @@ name: Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      incluir_vulkan:
+        description: "Pôr o motor Vulkan dentro do instalador (desligar se o instalador passar dos 15 MB: o motor passa a descarregar-se à parte)"
+        type: boolean
+        default: true
   push:
     tags: ["win-v*"]
 
 permissions:
   contents: read
 
+env:
+  # Tudo o que se descarrega nos testes está fixo e com SHA-256 conferido.
+  # SDK do Vulkan (da LunarG), só para compilar o motor Vulkan.
+  VULKAN_SDK_VERSAO: "1.4.313.2"
+  VULKAN_SDK_SHA256: "34a921d951858274ca8e470e9d0a3b7624db41216b3908ccea9f73c8a1b7500e"
+  # Áudio de teste: o jfk.wav do whisper.cpp (domínio público, inglês, 11 s), num commit fixo.
+  AMOSTRA_COMMIT: "197887742188b0ca0368e350b6815e57a80e1375"
+  AMOSTRA_SHA256: "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"
+  # Modelo do teste: o mesmo SmallQ5 que a app descarrega (tamanho e SHA-256 de modelos_whisper.rs).
+  MODELO_TESTE: "ggml-small-q5_1.bin"
+  MODELO_TESTE_SHA256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+
 jobs:
+  motor:
+    name: Motor ${{ matrix.variante }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        variante: [cpu, vulkan]
+    defaults:
+      run:
+        working-directory: Windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: Windows
+          key: motor-${{ matrix.variante }}
+
+      - name: Instalar o SDK do Vulkan (LunarG)
+        if: matrix.variante == 'vulkan'
+        run: |
+          $v = $env:VULKAN_SDK_VERSAO
+          $instalador = Join-Path $env:RUNNER_TEMP 'vulkansdk.exe'
+          curl.exe -sSfL --retry 3 -o $instalador "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
+          $hash = (Get-FileHash $instalador -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "O SHA-256 do SDK do Vulkan não confere: $hash" }
+          Start-Process -FilePath $instalador -ArgumentList '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait -NoNewWindow
+          $raiz = "C:\VulkanSDK\$v"
+          if (-not (Test-Path "$raiz\Lib\vulkan-1.lib")) { throw "O SDK do Vulkan não ficou em $raiz" }
+          if (-not (Test-Path "$raiz\Bin\glslc.exe")) { throw 'O SDK do Vulkan ficou sem o glslc (compilador de shaders)' }
+          "VULKAN_SDK=$raiz" >> $env:GITHUB_ENV
+          "$raiz\Bin" >> $env:GITHUB_PATH
+
+      - name: Compilar o motor (${{ matrix.variante }})
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          $funcionalidades = @()
+          if ('${{ matrix.variante }}' -eq 'vulkan') { $funcionalidades = @('--features', 'vulkan') }
+          # CRT estático: o motor não precisa do runtime do Visual Studio instalado. Se o whisper-rs-sys não
+          # alinhar (erro de ligação por CRT misto), repete-se com o CRT normal e avisa-se.
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build --release -p recap-motor @funcionalidades
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning::A compilação com o CRT estático falhou; a repetir com o CRT dinâmico.'
+            Remove-Item Env:RUSTFLAGS
+            cargo build --release -p recap-motor @funcionalidades
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          New-Item -ItemType Directory -Force motor-saida | Out-Null
+          Copy-Item target/release/recap-motor.exe "motor-saida/recap-motor-${{ matrix.variante }}.exe"
+
+      - name: Dependências e tamanho
+        run: |
+          $exe = "motor-saida/recap-motor-${{ matrix.variante }}.exe"
+          ./scripts/verificar-motor.ps1 -Exe $exe -Variante ${{ matrix.variante }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bytes = (Get-Item $exe).Length
+          Write-Host "$exe : $bytes bytes ($([math]::Round($bytes / 1MB, 2)) MB)"
+          "Motor ${{ matrix.variante }}: $([math]::Round($bytes / 1MB, 2)) MB" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Modelo e áudio de teste (em cache)
+        if: matrix.variante == 'cpu'
+        uses: actions/cache@v4
+        with:
+          path: Windows/.modelos
+          key: modelo-teste-${{ env.MODELO_TESTE_SHA256 }}
+
+      - name: Transcrever o jfk.wav com o motor de processador
+        if: matrix.variante == 'cpu'
+        run: |
+          New-Item -ItemType Directory -Force .modelos | Out-Null
+          $modelo = ".modelos/$env:MODELO_TESTE"
+          if (-not (Test-Path $modelo)) {
+            curl.exe -sSfL --retry 3 -o $modelo "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$env:MODELO_TESTE"
+          }
+          if ((Get-FileHash $modelo -Algorithm SHA256).Hash.ToLower() -ne $env:MODELO_TESTE_SHA256) {
+            Remove-Item $modelo
+            throw 'O SHA-256 do modelo de teste não confere (apagado).'
+          }
+          $wav = '.modelos/jfk.wav'
+          curl.exe -sSfL --retry 3 -o $wav "https://raw.githubusercontent.com/ggml-org/whisper.cpp/$env:AMOSTRA_COMMIT/samples/jfk.wav"
+          if ((Get-FileHash $wav -Algorithm SHA256).Hash.ToLower() -ne $env:AMOSTRA_SHA256) { throw 'O SHA-256 do jfk.wav não confere.' }
+
+          # Uma pasta com espaços e acentos, como a de quem se chama "João": o motor tem de abrir o modelo lá.
+          $pasta = Join-Path $env:RUNNER_TEMP 'Teste do motor ção'
+          New-Item -ItemType Directory -Force "$pasta/bin" | Out-Null
+          Copy-Item motor-saida/recap-motor-cpu.exe "$pasta/bin/"
+          Copy-Item $modelo "$pasta/modelo ção.bin"
+          # O motor tem de dizer "country" (a frase do Kennedy: "ask not what your country can do for you").
+          cargo run -p nucleo --example testar_motor -- "$pasta/bin" "$pasta/modelo ção.bin" $wav en country
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: motor-${{ matrix.variante }}
+          path: Windows/motor-saida/recap-motor-${{ matrix.variante }}.exe
+          if-no-files-found: error
+
   instalador:
+    needs: motor
     runs-on: windows-latest
     defaults:
       run:
         working-directory: Windows
+    env:
+      INCLUIR_VULKAN: ${{ github.event_name != 'workflow_dispatch' || inputs.incluir_vulkan }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,6 +148,26 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: cargo test -p nucleo
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: motor-*
+          path: Windows/motores
+          merge-multiple: true
+      - name: Pôr os motores no instalador
+        run: |
+          # O Tauri procura os motores com o triplo da plataforma no nome e instala-os ao lado da app, sem ele.
+          $alvo = 'x86_64-pc-windows-msvc'
+          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
+          Copy-Item motores/recap-motor-cpu.exe "src-tauri/binaries/recap-motor-cpu-$alvo.exe"
+          if ($env:INCLUIR_VULKAN -eq 'true') {
+            Copy-Item motores/recap-motor-vulkan.exe "src-tauri/binaries/recap-motor-vulkan-$alvo.exe"
+          } else {
+            Write-Host 'Motor Vulkan fora do instalador (fica no artefacto "motor-vulkan", para a release).'
+            node -e "const fs=require('fs');const f='src-tauri/tauri.windows.conf.json';const c=JSON.parse(fs.readFileSync(f,'utf8'));c.bundle.externalBin=c.bundle.externalBin.filter(x=>!x.includes('vulkan'));fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+          }
+          Get-Content src-tauri/tauri.windows.conf.json
+
       - run: npx tauri build --bundles nsis
       - name: Verificar o tamanho do instalador
         shell: bash
@@ -35,10 +175,14 @@ jobs:
           limite=$((15 * 1048576))
           ficheiros=(target/release/bundle/nsis/*.exe)
           [ -e "${ficheiros[0]}" ] || { echo "Instalador não encontrado"; exit 1; }
+          for f in motores/*.exe; do
+            echo "$f: $(wc -c < "$f") bytes"
+          done
           for f in "${ficheiros[@]}"; do
             tamanho=$(wc -c < "$f")
             echo "$f: $tamanho bytes (limite $limite)"
-            [ "$tamanho" -le "$limite" ] || { echo "Instalador acima de 15 MB"; exit 1; }
+            echo "Instalador $(basename "$f"): $(( tamanho / 1024 )) KB (limite $(( limite / 1024 )) KB; incluir Vulkan: $INCLUIR_VULKAN)" >> "$GITHUB_STEP_SUMMARY"
+            [ "$tamanho" -le "$limite" ] || { echo "Instalador acima de 15 MB: voltar a correr com incluir_vulkan desligado"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
         with:

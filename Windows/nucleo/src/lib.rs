@@ -3,10 +3,14 @@
 pub mod biblioteca;
 pub mod disco;
 pub mod modelos;
+pub mod modelos_whisper;
+pub mod motor;
 pub mod pesquisa;
 pub mod texto;
 
 pub use biblioteca::{Aula, AulaPorLer, Biblioteca, Cadeira, Curso, OrganizacaoCurso, Preferencias};
+pub use modelos_whisper::{ErroDescarga, ModeloWhisper};
+pub use motor::{ErroMotor, MotorProcesso, Reconhecedor};
 pub use pesquisa::{procurar, Origem, Resultado};
 pub use disco::{
     gravar, gravar_bytes, gravar_bytes_com, juntar_pergunta, ler, ler_perguntas, nome_de_pasta,

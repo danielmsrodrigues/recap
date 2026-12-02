@@ -1,0 +1,15 @@
+# Opções do whisper.cpp para o motor do Whisper (o whisper-rs-sys passa ao cmake todas as variáveis GGML_*).
+# Sem isto o ggml compila para o processador de quem compila (GGML_NATIVE) e o motor rebenta em PCs mais
+# antigos com "instrução ilegal". Assim fica portátil: AVX2 + FMA + F16C, que qualquer PC de uma década tem
+# (o motor confirma-o ao arrancar e, se faltar, diz-o em vez de rebentar).
+# Só afeta quem compila o `recap-motor`; o resto do espaço de trabalho não lê estas variáveis.
+[env]
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "OFF"
+GGML_AVX512 = "OFF"
+# Sem a DLL do OpenMP (o whisper-rs-sys já a desliga; fica escrito para não se perder).
+GGML_OPENMP = "OFF"

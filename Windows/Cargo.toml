@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["nucleo", "src-tauri"]
+members = ["nucleo", "src-tauri", "motor"]
+# O motor do Whisper precisa de cmake e de um compilador de C++ (whisper.cpp): fica fora do que `cargo test`
+# e `cargo build` compilam por omissão. Compila-se com `cargo build -p recap-motor` (ver windows.yml).
+default-members = ["nucleo", "src-tauri"]
 
 # Binários pequenos e rápidos (os perfis só valem na raiz do workspace).
 [profile.release]
