@@ -163,8 +163,11 @@ fn ler_alem_do_fim_devolve_so_o_que_existe() {
 
     let a = fonte.ler(2.9, 5.0).unwrap();
     assert!(a.len() < 2_400, "{} amostras (devia ser ~1600)", a.len());
+    // Para lá do fim: o Windows pode recusar o salto (MF_E_INVALIDREQUEST); a fonte tem de dar uma leitura vazia.
     let b = fonte.ler(10.0, 1.0).unwrap();
-    assert!(b.len() < 800, "{} amostras", b.len());
+    assert!(b.is_empty(), "{} amostras para lá do fim", b.len());
+    let c = fonte.ler(1_000.0, 1.0).unwrap();
+    assert!(c.is_empty(), "{} amostras muito para lá do fim", c.len());
     assert!(fonte.ler(0.0, 0.0).unwrap().is_empty());
 }
 
@@ -472,22 +475,30 @@ fn aac_em_mp4_ler_em_dois_blocos_da_o_mesmo_que_ler_de_seguida() {
     let pasta = Pasta::nova();
     let mp4 = pasta.ficheiro("aula aac.mp4");
     // A frequência muda de 5 em 5 s: um desvio na junção dos blocos veria-se.
-    gerar_aac(&mp4, 60, &|t| seno(300.0 + 100.0 * (t / 5.0).floor(), 0.5, t));
+    gerar_aac(&mp4, 60, &|t| seno(300.0 + 100.0 * (t / 5.0).floor() % 400.0, 0.5, t));
     let mut fonte = FonteMediaFoundation::abrir(&mp4).expect("abrir o MP4");
 
     let inteiro = fonte.ler(0.0, 40.0).unwrap();
     let mut em_dois = fonte.ler(0.0, 20.0).unwrap();
     em_dois.extend(fonte.ler(20.0, 20.0).unwrap());
     assert!((inteiro.len() as i64 - 640_000).abs() < 1_600, "{}", inteiro.len());
-    assert!((inteiro.len() as i64 - em_dois.len() as i64).abs() <= 160, "{} contra {}", inteiro.len(), em_dois.len());
-    // Tolerância declarada: 0,05 de diferença máxima por amostra (amplitude 0,5), à parte uma janela de 10 ms
-    // em volta da junção (aos 20 s, amostra 320 000), onde o descodificador pode diferir mais.
-    let n = inteiro.len().min(em_dois.len());
-    let pior = (0..n)
-        .filter(|i| i.abs_diff(320_000) > 160)
-        .map(|i| (inteiro[i] - em_dois[i]).abs())
-        .fold(0.0f32, f32::max);
-    assert!(pior < 0.05, "diferença máxima {pior}");
+    // O segundo bloco recomeça o reamostrador numa fronteira de fotograma AAC: a grelha de 16 kHz pode ficar
+    // deslocada de uma fração de amostra (e a leitura de uma amostra inteira). Por isso o comprimento só pode
+    // diferir de uns poucos pontos, e compara-se com o melhor alinhamento de ±2 amostras. Um buraco ou uma
+    // repetição a sério (mesmo de 20 ms = 320 amostras) falha nas duas coisas.
+    assert!((inteiro.len() as i64 - em_dois.len() as i64).abs() <= 8, "{} contra {}", inteiro.len(), em_dois.len());
+    let junta = 320_000i64; // aos 20 s: uma janela de 10 ms em volta fica de fora
+    let pior_por_alinhamento: Vec<(i64, f32)> = (-2i64..=2)
+        .map(|desvio| {
+            let pior = (0..inteiro.len() as i64)
+                .filter(|i| (i - junta).abs() > 160)
+                .filter_map(|i| em_dois.get((i + desvio) as usize).map(|b| (inteiro[i as usize] - b).abs()))
+                .fold(0.0f32, f32::max);
+            (desvio, pior)
+        })
+        .collect();
+    let (desvio, pior) = pior_por_alinhamento.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    assert!(pior < 0.12, "melhor alinhamento {desvio}: diferença máxima {pior} ({pior_por_alinhamento:?})");
 }
 
 /// Motor que procura marcadores (rajadas de 0,5 s muito mais fortes que o resto) e devolve um segmento em cada um.

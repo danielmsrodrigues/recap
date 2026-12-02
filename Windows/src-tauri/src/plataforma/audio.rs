@@ -8,7 +8,7 @@
 //! A fonte tem de ser aberta e usada na mesma thread (o COM e o Media Foundation inicializam-se por thread,
 //! e desfazem-se quando a fonte morre).
 
-use nucleo::transcricao::{para_mono, ErroAudio, FonteAudio};
+use nucleo::transcricao::{para_mono, saltos_alternativos, ErroAudio, FonteAudio};
 use std::ffi::OsStr;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
@@ -127,7 +127,7 @@ fn hex(e: &Error) -> String {
     format!("{} (0x{:08X})", e.message().trim(), e.code().0 as u32)
 }
 
-/// O que o utilizador deve ler quando o Media Foundation falha. `codec`: o formato em causa (para a mensagem);
+/// O que o utilizador deve ler quando o Media Foundation falha. `codec` é o formato em causa (para a mensagem).
 /// Só a falta de um descodificador (ou de um leitor do contentor) é `CodecEmFalta`: `MF_E_INVALIDMEDIATYPE` quer
 /// dizer que havia descodificador e recusou o formato pedido, o que é outro problema (`NaoLido`, com o código).
 fn classificar(e: &Error, codec: &str) -> ErroAudio {
@@ -260,11 +260,28 @@ impl FonteMediaFoundation {
     }
 
     /// Posiciona o leitor `PRE_ROLO` segundos antes da amostra absoluta `amostra` (sem passar do início).
+    /// Se o Windows recusar um salto para lá do fim (`MF_E_INVALIDREQUEST`), tenta as posições de
+    /// `saltos_alternativos` e lê dali para a frente; qualquer outra recusa é um erro.
     fn saltar(&self, amostra: i64) -> Result<(), ErroAudio> {
         let segundos = (amostra as f64 / f64::from(TAXA_HZ) - PRE_ROLO).max(0.0);
+        match self.posicionar(segundos) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == MF_E_INVALIDREQUEST => {
+                for alternativa in saltos_alternativos(segundos, self.duracao) {
+                    if self.posicionar(alternativa).is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err(self.erro(&e))
+            }
+            Err(e) => Err(self.erro(&e)),
+        }
+    }
+
+    fn posicionar(&self, segundos: f64) -> Result<(), Error> {
         let destino = position((segundos * CEM_NS) as i64);
         // SAFETY: GUID_NULL e o PROPVARIANT (VT_I8, sem recursos a libertar) vivem até ao fim da chamada.
-        unsafe { self.leitor.SetCurrentPosition(&GUID::zeroed(), &destino) }.map_err(|e| self.erro(&e))
+        unsafe { self.leitor.SetCurrentPosition(&GUID::zeroed(), &destino) }
     }
 
     fn erro(&self, e: &Error) -> ErroAudio {
@@ -331,8 +348,10 @@ impl FonteAudio for FonteMediaFoundation {
             match amostra {
                 Some(a) => {
                     vazias = 0;
+                    // Sem tempo próprio, vale o que o ReadSample devolveu (nunca o cursor: com o pré-rolo, isso meteria áudio antigo).
                     // SAFETY: `a` é uma amostra válida devolvida pelo leitor.
-                    let ts = unsafe { a.GetSampleTime() }.ok().map(hns_para_amostras);
+                    let ts = unsafe { a.GetSampleTime() }.ok().unwrap_or(tempo);
+                    let ts = Some(hns_para_amostras(ts));
                     let dados = ler_amostras(&a, self.canais).map_err(|e| self.erro(&e))?;
                     juntar(&mut saida, &mut cursor, primeira, fim, ts, &dados);
                 }

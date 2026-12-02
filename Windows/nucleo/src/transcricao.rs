@@ -397,6 +397,31 @@ pub fn prompt_do_glossario(glossario: &str, idioma: IdiomaAula) -> String {
     texto
 }
 
+/// Posições (em segundos) onde tentar saltar quando o Windows recusa saltar para `alvo` por ficar para lá do fim
+/// da apresentação (`MF_E_INVALIDREQUEST`), por ordem. Só se tentam se `alvo` está na duração declarada ou
+/// para lá dela (ou se ela é desconhecida): dentro da duração declarada, a recusa é um erro a sério e não há
+/// alternativas. Cada alternativa é anterior a `alvo`: lê-se dali para a frente (o corte por tempos tira o que
+/// sobra) e, se o áudio de facto acabou, a leitura sai vazia. Assim um ficheiro com a duração mal declarada
+/// não perde a transcrição, e um fim verdadeiro também não passa por truncagem.
+pub fn saltos_alternativos(alvo: f64, declarada: f64) -> Vec<f64> {
+    let conhecida = declarada.is_finite() && declarada > 0.0;
+    if conhecida && alvo < declarada {
+        return Vec::new();
+    }
+    let mut candidatas = Vec::new();
+    if conhecida {
+        candidatas.push((declarada - 1.0).max(0.0)); // um pouco antes do fim declarado
+    }
+    candidatas.push(0.0);
+    let mut saida: Vec<f64> = Vec::new();
+    for c in candidatas {
+        if c < alvo && !saida.contains(&c) {
+            saida.push(c);
+        }
+    }
+    saida
+}
+
 /// Junta `canais` canais intercalados num só (média). Uma amostra incompleta no fim deita-se fora.
 pub fn para_mono(amostras: &[f32], canais: usize) -> Vec<f32> {
     match canais {

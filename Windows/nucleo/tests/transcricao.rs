@@ -4,7 +4,7 @@
 use nucleo::motor::{ErroMotor, Reconhecedor};
 use nucleo::transcricao::{
     limpar, para_mono, ponto_de_corte, prompt_do_glossario, transcrever, ErroAudio, ErroTranscricao, FonteAudio, IdiomaAula,
-    ResultadoTranscricao,
+    ResultadoTranscricao, saltos_alternativos,
 };
 use nucleo::Segmento;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -499,5 +499,40 @@ fn multiplos_exatos_do_bloco_nao_perdem_nem_repetem_audio() {
         let res = r.unwrap();
         assert!((res.duracao_lida - segundos).abs() < 1e-6, "{segundos}: {}", res.duracao_lida);
         assert_eq!(amostras_vistas(&motor), segundos as usize * TAXA, "{segundos}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// saltos_alternativos: o que tentar quando o Windows recusa um salto para lá do fim
+// ---------------------------------------------------------------------------
+
+#[test]
+fn salto_recusado_dentro_da_duracao_declarada_e_erro_a_sério() {
+    assert_eq!(saltos_alternativos(50.0, 100.0), Vec::<f64>::new());
+    assert_eq!(saltos_alternativos(99.9, 100.0), Vec::<f64>::new());
+}
+
+#[test]
+fn salto_para_la_da_duracao_declarada_tenta_antes_do_fim_e_depois_do_zero() {
+    assert_eq!(saltos_alternativos(304.0, 100.0), vec![99.0, 0.0]);
+    assert_eq!(saltos_alternativos(100.0, 100.0), vec![99.0, 0.0]);
+    // Duração curta: "antes do fim" já é o zero.
+    assert_eq!(saltos_alternativos(5.0, 0.5), vec![0.0]);
+}
+
+#[test]
+fn salto_sem_duracao_conhecida_tenta_o_zero() {
+    assert_eq!(saltos_alternativos(304.0, 0.0), vec![0.0]);
+    assert_eq!(saltos_alternativos(304.0, f64::NAN), vec![0.0]);
+    // No zero não há nada mais antigo para tentar.
+    assert_eq!(saltos_alternativos(0.0, 0.0), Vec::<f64>::new());
+}
+
+#[test]
+fn saltos_alternativos_so_vao_para_tras() {
+    for (alvo, declarada) in [(10.0, 5.0), (1.0, 100.0), (3.0, 3.0), (0.5, 0.0)] {
+        for a in saltos_alternativos(alvo, declarada) {
+            assert!(a < alvo && a >= 0.0, "{alvo} {declarada} -> {a}");
+        }
     }
 }
