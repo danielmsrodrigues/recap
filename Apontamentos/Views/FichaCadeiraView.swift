@@ -117,6 +117,7 @@ struct FichaCadeiraView: View {
             do {
                 try FichaCadeira.juntarPrograma(url, em: cadeira.pasta)
                 temPrograma = true
+                library.recarregar() // o ícone da guia na barra lateral
                 fichas.atualizar(nomeCadeira: cadeira.nome)
             } catch {
                 erro = "Não foi possível juntar a guia: \(error.localizedDescription)"
@@ -185,6 +186,7 @@ struct FichaCadeiraView: View {
         do {
             try FichaCadeira.removerPrograma(em: cadeira.pasta)
             temPrograma = false
+            library.recarregar()
         } catch {
             erro = "Não foi possível remover a guia: \(error.localizedDescription)"
         }

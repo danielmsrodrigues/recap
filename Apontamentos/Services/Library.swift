@@ -216,7 +216,8 @@ final class Library {
                         meta: meta,
                         temTranscricao: Disco.existe(Disco.transcricaoJSON, em: sub),
                         temApontamentos: Disco.existe(Disco.apontamentosMD, em: sub),
-                        temSlides: Disco.existe(Disco.slidesJSON, em: sub)
+                        temSlides: Disco.existe(Disco.slidesJSON, em: sub),
+                        temPDFs: !Disco.pdfsProfessor(sub, nomes: [:]).isEmpty
                     )
                 }
                 .sorted { ($0.meta.data, $0.meta.criadaEm) > ($1.meta.data, $1.meta.criadaEm) }
@@ -230,7 +231,8 @@ final class Library {
                 Cadeira(nome: c.nome, pasta: c.pasta, meta: c.meta, aulas: c.aulas,
                         semestre: Semestre.grupo(escolhido: c.meta.semestre,
                                                  deduzido: Semestre(ano: c.letivo.inicio - primeiro + 1, numero: c.letivo.numero),
-                                                 organizacao: organizacao))
+                                                 organizacao: organizacao),
+                        temGuia: FichaCadeira.temPrograma(c.pasta))
             }
             .sorted { $0.nome.localizedStandardCompare($1.nome) == .orderedAscending }
     }

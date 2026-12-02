@@ -63,6 +63,12 @@ struct BarraLateral: View {
                     Label {
                         HStack(spacing: 4) {
                             Text(cadeira.nome).lineLimit(2)
+                            if cadeira.temGuia {
+                                Image(systemName: "book.closed")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel("Tem guia de estudo")
+                            }
                             if fichas.aAtualizar(cadeira) != nil {
                                 Girador(tamanho: .mini)
                             } else if fichas.erro(cadeira) != nil {
@@ -146,11 +152,12 @@ struct BarraLateral: View {
 
     private func ajuda(_ cadeira: Cadeira) -> String {
         let total = cadeira.aulas.count == 1 ? "1 aula" : "\(cadeira.aulas.count) aulas"
-        return switch Revisao.estado(cadeira) {
+        let revisao = switch Revisao.estado(cadeira) {
         case .semNada: total
         case .porRever(let n): "\(total), \(n) por rever"
         case .emDia: "\(total), tudo revisto"
         }
+        return cadeira.temGuia ? revisao + " · tem guia de estudo" : revisao
     }
 
     private var rodape: some View {
@@ -432,6 +439,11 @@ private struct LinhaAula: View {
                     RoundedRectangle(cornerRadius: 2).fill(cor).frame(width: 7, height: 7)
                     Text(([Revisao.sigla(aula.cadeira), "Aula \(numero)", DataAula.curta(aula.meta.data)] + [estado].compactMap { $0 })
                             .joined(separator: " · "))
+                    if aula.temPDFs {
+                        Image(systemName: "doc.text")
+                            .help("Tem PDFs do professor")
+                            .accessibilityLabel("Tem PDFs do professor")
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
