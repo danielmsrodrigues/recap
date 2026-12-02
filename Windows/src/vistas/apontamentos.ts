@@ -73,6 +73,7 @@ function barraDeFormatacao(loja: Loja): No {
       icone(nome),
     );
   const risco = () => h("span", { classe: "risco", "aria-hidden": "true" });
+  const porque = edicao.erro && `${edicao.erro} ${edicao.aDescartar ? "O Recap volta a tentar repor os apontamentos como estavam." : "O texto continua aqui e o Recap volta a tentar."}`;
   return h(
     "div",
     { classe: "barra-das-notas edicao", chave: "edicao" },
@@ -90,7 +91,7 @@ function barraDeFormatacao(loja: Loja): No {
       risco(), ferramenta("lista", "Lista com pontos", "", "insertUnorderedList"), ferramenta("numerada", "Lista numerada", "", "insertOrderedList"),
       risco(),
       menu(loja, {
-        id: "formula", nome: "Fórmula", icone: "formula", tabindex: "-1",
+        id: "formula", nome: "Fórmula", icone: "formula", soIcone: true, tabindex: "-1",
         title: "Inserir uma fórmula. Para editar uma fórmula existente, faz duplo clique nela.",
         itens: [
           { nome: "Fórmula no texto", ao: () => void loja.formatar("formula", "linha") },
@@ -99,10 +100,15 @@ function barraDeFormatacao(loja: Loja): No {
       }),
       risco(), ferramenta("desfazer", "Desfazer", "Ctrl+Z", "undo"), ferramenta("refazer", "Refazer", "Ctrl+Y", "redo"),
     ),
-    h("small", { classe: "dito", role: "status" }, edicao.dito),
-    botao("Descartar", { ao: () => loja.descartarEdicao(), props: { title: "Descartar as alterações feitas nesta edição" } }),
-    botao("Concluído", { tipo: "principal", ao: () => void concluir(loja), props: { title: "Concluir a edição (Ctrl+Enter)" } }),
-    edicao.erro && h("p", { classe: "mensagem mal", role: "alert" }, icone("erro"), h("span", {}, `${edicao.erro} O texto continua aqui e o Recap volta a tentar.`)),
+    h(
+      "div",
+      { classe: "fim" },
+      h("small", { classe: "dito", role: "status", title: edicao.dito }, edicao.dito),
+      botao("Descartar", { ao: () => loja.descartarEdicao(), props: { title: "Descartar as alterações feitas nesta edição" } }),
+      botao("Concluído", { tipo: "principal", ao: () => void concluir(loja), props: { title: "Concluir a edição (Ctrl+Enter)" } }),
+    ),
+    porque && h("p", { classe: "mensagem mal", role: "alert", chave: "erro" }, icone("erro"), h("span", {}, porque)),
+    edicao.aviso && h("p", { classe: "mensagem atencao", role: "status", chave: "aviso" }, icone("aviso"), h("span", {}, edicao.aviso)),
   );
 }
 

@@ -911,12 +911,20 @@ time {
 }
 
 .barra-das-notas .botao { flex: none; }
-.edicao .ferramentas { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.edicao .escolha { width: 172px; }
-.edicao .risco { width: 1px; height: 20px; margin-inline: 4px; background: var(--traco); }
-.edicao .com-menu .botao { gap: 6px; padding-inline: 8px; color: inherit; }
+
+/* As ferramentas medem 386 px e o fim da barra precisa de 300: cabem numa linha a partir de 720 px (a coluna da direita numa
+   janela de 1280) e em duas abaixo disso. `tests/estilo.test.ts` faz as contas. */
+.barra-das-notas.edicao { padding-inline: 8px; }
+.edicao .ferramentas { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: 2px; }
+.edicao .ferramentas .so-icone { width: 28px; }
+.edicao .escolha { width: 128px; }
+.edicao .escolha .caixa { gap: 4px; padding-inline: 8px 6px; }
+.edicao .risco { width: 1px; height: 20px; margin-inline: 2px; background: var(--traco); }
+.edicao .com-menu .botao { gap: 2px; width: 48px; padding-inline: 0; color: inherit; }
 .edicao [aria-pressed="true"] { background: var(--subtil-forte); color: var(--acento); }
-.edicao .dito { flex: 1 1 120px; min-width: 0; text-align: end; overflow-wrap: anywhere; }
+.edicao .fim { display: flex; flex: 1 1 300px; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.edicao .fim .botao { padding-inline: 10px; }
+.edicao .dito { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edicao .mensagem { flex: 1 0 100%; }
 .lista-de-escolha [role="menuitem"]:focus { outline: none; }
 
@@ -945,7 +953,7 @@ time {
 .cabecalho h1 { min-width: 0; font-size: 24px; line-height: 32px; user-select: text; }
 .cabecalho .subtitulo { margin-top: 4px; color: var(--texto-2); overflow-wrap: anywhere; }
 .cabecalho .acoes { margin-top: 12px; }
-.cabecalho .mensagem { margin-top: 12px; }
+.cabecalho .mensagem, .cabecalho > .nota { margin-top: 12px; }
 
 .trabalho {
   margin-top: 20px;

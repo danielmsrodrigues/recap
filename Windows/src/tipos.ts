@@ -99,6 +99,8 @@ export interface Apontamentos {
   texto: string;
   /** Devolve-se ao gravar: diz se o ficheiro mudou entretanto. */
   versao: string;
+  /** Quando se editaram à mão pela última vez, para o repor se se descartar uma edição. */
+  editadoEm: string | null;
 }
 
 export interface PedidoGuardar {
@@ -114,7 +116,6 @@ export interface Guardados {
   versao: string;
   /** O ficheiro tinha mudado por fora: a outra versão está na pasta da aula, com este nome. */
   conflito: string | null;
-  editadoAntes: string | null;
   /** O texto ficou guardado, mas houve algo que não. */
   aviso: string | null;
 }

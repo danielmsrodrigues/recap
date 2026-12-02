@@ -70,14 +70,14 @@ fn guardar_grava_o_texto_regista_a_edicao_e_da_a_versao_seguinte() {
     let b = banco();
     let a = com_apontamentos(&b);
     let g = b.app.guardar_apontamentos(editar(&a, "# Um\n", versao(&b, &a))).unwrap();
-    assert_eq!((md(&a).as_str(), g.conflito.clone(), g.editado_antes), ("# Um\n", None, None));
+    assert_eq!((md(&a).as_str(), g.conflito.clone()), ("# Um\n", None));
     assert_eq!(Some(g.versao.clone()), versao(&b, &a));
     let primeira = editado_em(&a).expect("ficou registado");
     assert!(b.app.aula(&s(&a)).unwrap().edicoes_manuais);
     // Com a versão que se recebeu, o seguinte não é um conflito.
     let g = b.app.guardar_apontamentos(editar(&a, "# Dois\n", Some(g.versao))).unwrap();
     assert_eq!((md(&a).as_str(), g.conflito), ("# Dois\n", None));
-    assert_eq!(g.editado_antes, Some(iso(primeira)));
+    assert!(editado_em(&a).unwrap() >= primeira);
     assert!(conflitos(&a).is_empty());
 }
 
@@ -85,10 +85,19 @@ fn guardar_grava_o_texto_regista_a_edicao_e_da_a_versao_seguinte() {
 fn descartar_repoe_o_original_e_a_data_da_edicao() {
     let b = banco();
     let a = com_apontamentos(&b);
-    let g = b.app.guardar_apontamentos(editar(&a, "# Um\n", versao(&b, &a))).unwrap();
-    let repor = PedidoGuardar { aula: s(&a), texto: ANTES.into(), versao: Some(g.versao), repor: true, editado_em: g.editado_antes };
-    b.app.guardar_apontamentos(repor).unwrap();
-    assert_eq!((md(&a).as_str(), editado_em(&a)), (ANTES, None));
+    let descartar = || {
+        let antes = b.app.aula(&s(&a)).unwrap().apontamentos.unwrap();
+        let g = b.app.guardar_apontamentos(editar(&a, "# Um\n", Some(antes.versao))).unwrap();
+        let repor = PedidoGuardar { aula: s(&a), texto: antes.texto.clone(), versao: Some(g.versao), repor: true, editado_em: antes.editado_em.clone() };
+        b.app.guardar_apontamentos(repor).unwrap();
+        assert_eq!(md(&a), antes.texto);
+        antes.editado_em
+    };
+    assert_eq!((descartar(), editado_em(&a)), (None, None));
+    // Com uma edição anterior, é a data dela que volta.
+    nucleo::biblioteca::alterar_aula(&a, |m| m.editado_em = "2026-11-03T10:00:00Z".parse().ok()).unwrap();
+    assert_eq!(descartar().as_deref(), Some("2026-11-03T10:00:00Z"));
+    assert_eq!(editado_em(&a).map(iso).as_deref(), Some("2026-11-03T10:00:00Z"));
 }
 
 #[test]
@@ -169,6 +178,13 @@ fn sem_conseguir_registar_a_edicao_o_texto_fica_guardado_na_mesma() {
     assert!(g.aviso.unwrap().contains("aula.json"));
     assert_eq!(md(&a), "# O meu\n");
     assert_eq!(fs::read_to_string(a.join("aula.json")).unwrap(), "{ estragado");
+    // Pedir outra vez o mesmo, com o ficheiro já bom, só regista a data.
+    escrever_aula(&a, "Aula 1", dia(2026, 10, 1));
+    let antes = fs::metadata(a.join("apontamentos.md")).unwrap().modified().unwrap();
+    let g = b.app.guardar_apontamentos(editar(&a, "# O meu\n", Some(g.versao))).unwrap();
+    assert_eq!((g.aviso, g.conflito), (None, None));
+    assert!(editado_em(&a).is_some());
+    assert_eq!(fs::metadata(a.join("apontamentos.md")).unwrap().modified().unwrap(), antes);
 }
 
 #[test]

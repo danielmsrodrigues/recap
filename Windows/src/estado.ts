@@ -47,6 +47,8 @@ export interface FolhaConfirmar {
   nao: string;
   aoSim: () => void;
   aoNao?: () => void;
+  /** O "sim" perde alguma coisa: o botão forte, e o Enter, são o "não". */
+  perde?: boolean;
   /** É a pergunta de fechar o Recap, por este motivo. */
   fecho?: MotivoFecho;
 }
@@ -483,15 +485,18 @@ export class Loja {
       mudou: (estado) => this.edicao === edicao && this.mudar({ edicao: estado }),
       conflito: (ficheiro) =>
         this.avisarDasNotas(aula, `Os apontamentos de "${aula.titulo}" foram mudados noutro sítio enquanto os editavas. Ficou o que escreveste; a outra versão está na pasta da aula, em ${ficheiro}.`),
+      descartada: () => void this.acabarEdicao(edicao),
       agora: this.agora,
     });
     this.edicao = edicao;
     this.mudar({ edicao: edicao.estado, separador: "apontamentos", formato: SEM_FORMATO });
     try {
-      await edicao.comecar();
+      // Pode ter-se saído enquanto a página respondia.
+      if (!(await edicao.comecar()) || this.edicao !== edicao) return;
       void this.tentar(() => this.api.aEditar(true));
       this.notas.focar();
     } catch (e) {
+      if (this.edicao !== edicao) return;
       edicao.abandonar();
       this.acabouEdicao(edicao);
       this.mudar({ falha: `Não foi possível começar a editar. ${erroUi(e).mensagem}` });
@@ -505,7 +510,13 @@ export class Loja {
   /** "Concluído". Se não se consegue gravar, continua-se a editar, com o erro à vista. */
   async concluirEdicao(): Promise<boolean> {
     const { edicao } = this;
-    if (!edicao || !(await this.tentarTerminar(edicao))) return false;
+    // Depois de um "Descartar" que falhou, quer dizer que afinal se quer o texto.
+    edicao?.ficarComOTexto();
+    return !!edicao && this.acabarEdicao(edicao);
+  }
+
+  private async acabarEdicao(edicao: Edicao): Promise<boolean> {
+    if (!(await this.tentarTerminar(edicao))) return false;
     this.acabouEdicao(edicao);
     return true;
   }
@@ -530,21 +541,25 @@ export class Loja {
       paragrafos: ["Os apontamentos voltam ao que eram quando carregaste em \"Editar\"."],
       sim: "Descartar",
       nao: "Cancelar",
+      perde: true,
       aoSim: () => void fazer(),
     });
   }
 
-  /** A edição já acabou: fica à vista o que está no disco, e relê-se a aula. */
-  private acabouEdicao(edicao: Edicao): void {
+  /** A edição já acabou: fica à vista o que está no disco, e relê-se a aula (a não ser que se esteja a ir para outra). */
+  private acabouEdicao(edicao: Edicao, aSair = false): void {
     if (this.edicao !== edicao) return;
     this.edicao = null;
     this.notas.esquecer();
     const { aberta } = this.e;
     this.mudar({
       edicao: null,
+      // O texto ficou guardado, mas não tudo o resto: a barra que o dizia fechou-se.
+      ...(edicao.estado.aviso ? { falha: edicao.estado.aviso } : {}),
       aberta: aberta && { ...aberta, apontamentos: edicao.guardados, edicoesManuais: aberta.edicoesManuais || edicao.registada },
     });
     void this.tentar(() => this.api.aEditar(false));
+    if (aSair) return;
     if (this.e.selecao) void this.lerAula(this.e.selecao);
     this.acertarSelecao();
   }
@@ -575,24 +590,31 @@ export class Loja {
       const f = this.saida;
       this.saida = null;
       if (feito) {
-        this.acabouEdicao(edicao);
+        this.acabouEdicao(edicao, true);
         return f?.();
       }
       this.perguntarSePerde(edicao, "Sair e perder", () => {
         edicao.abandonar();
-        this.acabouEdicao(edicao);
+        this.acabouEdicao(edicao, true);
         f?.();
       });
     });
   }
 
   private perguntarSePerde(edicao: Edicao, sim: string, aoSim: () => void, fecho?: { motivo: MotivoFecho; aoNao: () => void }): void {
+    const { erro, aDescartar } = edicao.estado;
     const pergunta: FolhaConfirmar = {
       tipo: "confirmar",
-      titulo: "O que escreveste não ficou guardado",
-      paragrafos: [edicao.estado.erro ?? "Não foi possível guardar os apontamentos.", "Se saíres agora, perdes o que falta guardar. Se ficares, o Recap continua a tentar."],
-      sim,
+      titulo: aDescartar ? "As alterações ainda não foram descartadas" : "O que escreveste não ficou guardado",
+      paragrafos: [
+        erro ?? "Não foi possível guardar os apontamentos.",
+        aDescartar
+          ? "Se saíres agora, os apontamentos ficam com o que se gravou durante esta edição. Se ficares, o Recap continua a tentar repor os que estavam."
+          : "Se saíres agora, perdes o que falta guardar. Se ficares, o Recap continua a tentar.",
+      ],
+      sim: aDescartar ? sim.replace("perder", "deixar assim") : sim,
       nao: "Ficar aqui",
+      perde: true,
       aoSim,
       aoNao: fecho?.aoNao,
       fecho: fecho?.motivo,
@@ -713,7 +735,7 @@ export class Loja {
   /** A fila começou a gerar os apontamentos que se estão a editar: grava-se e fecha-se a edição, para não haver dois textos. */
   private async largarParaGerar(): Promise<void> {
     const { edicao } = this;
-    if (!edicao || !aGerar(this.jobDe(edicao.estado.aula.chave)) || !(await this.concluirEdicao())) return;
+    if (!edicao || !aGerar(this.jobDe(edicao.estado.aula.chave)) || !(await this.acabarEdicao(edicao))) return;
     const { aula } = edicao.estado;
     this.avisarDasNotas(aula, `O Recap começou a gerar de novo os apontamentos de "${aula.titulo}" e a edição fechou-se. O que escreveste está guardado: quando os novos chegarem, fica em apontamentos.anterior.md.`);
   }
@@ -728,6 +750,7 @@ export class Loja {
       paragrafos: ["O Recap já fez esta parte da aula, mas não a conseguiu gravar no disco. Se fechares o trabalho, perde-se e tem de se fazer outra vez. \"Tentar de novo\" só a volta a gravar."],
       sim: "Fechar e perder",
       nao: "Cancelar",
+      perde: true,
       aoSim: fazer,
     });
   }
@@ -789,6 +812,7 @@ export class Loja {
         : ["O Recap acabou uma aula, mas não a conseguiu gravar no disco. Se fechares agora, esse trabalho perde-se: abre-a na fila e carrega em \"Tentar de novo\"."],
       sim: "Fechar o Recap",
       nao: "Ficar aqui",
+      perde: !aProcessar,
       aoSim: responder(true),
       aoNao: responder(false),
     });

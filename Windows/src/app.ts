@@ -186,8 +186,10 @@ function folha(loja: Loja, f: Folha, i: number, parada: boolean): No {
   };
   return dialogo({
     id: `confirmar-${i}`, titulo: f.titulo, parada, classe: "pergunta", aoFechar: responder(f.aoNao), corpo: f.paragrafos.map((p) => h("p", {}, p)),
-    // O foco começa no que não muda nada.
-    pe: [botao(f.nao, { ao: responder(f.aoNao), props: { "data-foco": true } }), botao(f.sim, { tipo: "principal", ao: responder(f.aoSim) })],
+    // O foco começa no que não muda nada. Se a resposta perde alguma coisa, o botão forte também é esse, e fica no fim.
+    pe: f.perde
+      ? [botao(f.sim, { ao: responder(f.aoSim) }), botao(f.nao, { tipo: "principal", ao: responder(f.aoNao), props: { "data-foco": true } })]
+      : [botao(f.nao, { ao: responder(f.aoNao), props: { "data-foco": true } }), botao(f.sim, { tipo: "principal", ao: responder(f.aoSim) })],
   });
 }
 

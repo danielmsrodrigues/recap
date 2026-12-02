@@ -13,6 +13,8 @@ interface Menu {
   icone: NomeIcone;
   itens: { nome: string; ao: () => void }[];
   tabindex?: string;
+  /** O nome só se ouve, e vê-se com o rato. */
+  soIcone?: boolean;
 }
 
 export function menu(loja: Loja, m: Menu): No {
@@ -48,10 +50,10 @@ export function menu(loja: Loja, m: Menu): No {
     h(
       "button",
       {
-        type: "button", id: m.id, classe: "botao discreto", title: m.title, tabindex: m.tabindex, "aria-haspopup": "menu", "aria-expanded": String(!!aberto),
+        type: "button", id: m.id, classe: "botao discreto", title: m.title, "aria-label": m.soIcone ? m.nome : undefined, tabindex: m.tabindex, "aria-haspopup": "menu", "aria-expanded": String(!!aberto),
         "aria-controls": aberto ? `${m.id}-menu` : undefined, ao: { click: () => (aberto ? devolver() : ir(0)), keydown: noBotao },
       },
-      icone(m.icone), m.nome, icone("baixo"),
+      icone(m.icone), !m.soIcone && m.nome, icone("baixo"),
     ),
     aberto &&
       h(

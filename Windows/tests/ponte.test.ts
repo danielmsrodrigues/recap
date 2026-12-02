@@ -172,31 +172,20 @@ describe("a página", () => {
     expect(p.mandadas.filter((m) => m.tipo === "ligacao").length).toBe(antes);
   });
 
-  it("html_mau_nos_apontamentos_nao_fica_na_pagina", () => {
-    por(
-      [
-        "<script>window.mau = 1</script>", '<img src=x onerror="window.mau = 2" name="getElementById">', '<iframe src="https://mau.example"></iframe>',
-        '<meta http-equiv="refresh" content="0;url=https://mau.example">', '<base href="https://mau.example">', "<style>* { display: none }</style>",
-        '<div id="editor-formula">a</div>', '<form name="body" action="https://mau.example"><button>Enviar</button></form>',
-        '<a id="podePerguntar" href="https://mau.example" style="position: fixed; inset: 0">b</a>', "<svg><script>window.mau = 3</script></svg>", "", "Texto *normal*.",
-      ].join("\n\n"),
-    );
-    const d = p.documento;
-    const r = d.getElementById("conteudo")!;
-    expect(r.querySelector("script, iframe, meta, base, style, link, object, embed, [id], [name], [onerror]")).toBeNull();
-    expect(r.querySelector<HTMLElement>("a")!.style.position).toBe("");
-    expect(p.janela.mau).toBeUndefined();
-    expect(p.janela.podePerguntar).toBe(false);
-    expect(r.querySelector("em")!.textContent).toBe("normal");
-    expect(pedir("editar", true)).toMatchObject({ tipo: "resposta" });
-    expect(pedir("markdown").valor).toContain("Texto *normal*.");
+  it("so_responde_pelo_documento_que_se_pediu", () => {
+    por("Um", undefined, "a");
+    expect(pedir("markdown", "a").valor).toBe("Um\n");
+    expect(pedir("markdown", "b")).toMatchObject({ erro: expect.stringContaining("outros apontamentos") });
+    expect(pedir("editar", true, "b")).toMatchObject({ erro: expect.stringContaining("outros apontamentos") });
+    expect(p.documento.getElementById("conteudo")!.contentEditable).not.toBe("true");
   });
 
-  it("html_normal_e_formulas_ficam_como_estavam", () => {
-    por('Água H<sub>2</sub>O com $a<b$.\n\n<details><summary>Mais</summary>Escondido</details>');
-    expect(p.documento.querySelector("sub")!.textContent).toBe("2");
-    expect(p.documento.querySelector<HTMLElement>(".math")!.dataset.tex).toBe("a<b");
-    expect(p.documento.querySelector("summary")!.textContent).toBe("Mais");
+  it("mostrar_outro_documento_acaba_sempre_a_edicao", () => {
+    por("Um", undefined, "a");
+    pedir("editar", true, "a");
+    por("Dois", undefined, "b");
+    expect(p.documento.getElementById("conteudo")!.contentEditable).toBe("false");
+    expect(p.documento.body.classList.contains("editar")).toBe(false);
   });
 
   it("outra_aula_nao_herda_as_resolucoes_abertas_nem_a_procura", () => {
@@ -354,6 +343,31 @@ describe("a Notas", () => {
     p.fechar();
     p = encherIframe(iframe);
     expect(p.documento.getElementById("conteudo")!.textContent).toContain("Olá");
+  });
+
+  it("o_que_se_pediu_a_uma_pagina_que_voltou_a_abrir_falha_em_vez_de_ir_para_a_outra", async () => {
+    p = encherIframe(iframe);
+    notas.mostrar("De A", "", { documento: "a" });
+    const calada = p.receber;
+    Object.defineProperty(iframe, "contentWindow", { configurable: true, value: Object.assign(p.janela, { postMessage() {} }) });
+    const md = notas.markdown("a");
+    const visto = expect(md).rejects.toThrow("voltou a abrir");
+    notas.mostrar("De B", "", { documento: "b" });
+    p.receber = calada;
+    p.fechar();
+    p = encherIframe(iframe);
+    await visto;
+    expect(p.mandadas.some((m) => typeof m.valor === "string")).toBe(false);
+  });
+
+  it("largar_os_pedidos_de_um_documento_falha_os_logo", async () => {
+    const [a, b] = [notas.markdown("a"), notas.markdown("b")];
+    const visto = expect(a).rejects.toThrow();
+    notas.largar("a");
+    await visto;
+    p = encherIframe(iframe);
+    notas.mostrar("De B", "", { documento: "b" });
+    await expect(b).rejects.toThrow("outros apontamentos");
   });
 
   it("uma_pagina_que_nao_responde_nao_deixa_ninguem_a_espera", async () => {

@@ -152,6 +152,39 @@ a) $\\sum \\frac{1}{n!}$
 b) $\\sum \\frac{n^2}{2^n}$
 `;
 
+/** HTML que faz parte do texto. Editar noutro sítio não pode mudar nem perder nada disto. */
+export const HTML_NO_TEXTO = `# HTML no meio do texto
+
+Na aula falou-se da etiqueta <title> e da etiqueta <script>, que ficam no <head>. Tudo o que vem a seguir tem de se ler até ao fim.
+
+Em Java usa-se List<Object> e em C++ vector<int>; em código, \`List<Object>\`.
+
+A água é H<sub>2</sub>O, 10<sup>-3</sup> é um milésimo, <u>isto está sublinhado</u>, <mark>isto está marcado</mark> e copia-se com <kbd>Ctrl</kbd>+<kbd>C</kbd>.<!-- um comentário que não se vê -->
+
+<!-- outro comentário, sozinho -->
+
+| Estrutura | Operações |
+| --- | --- |
+| Pilha | empilhar<br>desempilhar |
+| Fila | entrar<br>sair |
+
+<details>
+<summary>Ver o exemplo completo</summary>
+
+Um exemplo com **negrito** e $x^2$.
+
+- primeiro
+- segundo
+
+</details>
+
+![Reta tangente a $f(x)$](<slides-pdf/pagina-07.png>)
+
+## Última secção
+
+Esta é a última linha: se não se vê, perdeu-se texto.
+`;
+
 /** Nada disto pode correr, carregar, navegar ou tapar o resto. */
 export const HTML_MAU = `# HTML dentro dos apontamentos
 

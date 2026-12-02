@@ -44,6 +44,15 @@ main { overflow-wrap: anywhere; }
 /* Nada dos apontamentos se desenha fora deles. */
 main { position: relative; contain: paint; }
 
+/* HTML que não se desenha: lê-se como está escrito. Os comentários não se veem. */
+.html-cru { padding: 0.05em 0.3em; border-radius: 4px; background: var(--fundo-bloco); color: var(--texto-suave); font: 0.9em "SF Mono", Menlo, monospace; }
+pre.html-cru { padding: 12px 14px; white-space: pre-wrap; }
+.html-cru.oculto { display: none; }
+mark { border-radius: 2px; background: #ffe58a; color: #1b1b1b; }
+kbd { padding: 0 0.35em; border: 1px solid var(--borda); border-bottom-width: 2px; border-radius: 4px; font: 0.9em "SF Mono", Menlo, monospace; }
+main details:not(.resolucao) { margin: 0.8em 0; }
+main details:not(.resolucao) > summary { cursor: pointer; font-weight: 600; }
+
 /* Tabelas largas deslizam sozinhas, em vez da página toda. */
 main > table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; overflow-wrap: normal; }
 

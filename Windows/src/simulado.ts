@@ -3,7 +3,7 @@
 
 import type { Api, Eventos } from "./api";
 import type { Loja } from "./estado";
-import { DERIVADAS, HTML_MAU, SERIES, simples } from "./simulado-notas";
+import { DERIVADAS, HTML_MAU, HTML_NO_TEXTO, SERIES, simples } from "./simulado-notas";
 import type {
   Arranque, Aula, AulaAberta, Cadeira, Caminho, Chave, Curso, ErroUi, Etapa, Guardados, Job, PedidoAula, PedidoGuardar, PedidoImportar, Preparacao, Resultado, Segmento, Semestre, Videos,
 } from "./tipos";
@@ -22,6 +22,8 @@ export const CASOS = [
   { id: "conflito", nome: "A editar uns apontamentos que mudaram noutro sítio: escreve e espera" },
   { id: "nao-grava", nome: "A editar com o disco cheio: escreve, espera, e tenta sair da aula" },
   { id: "a-escrever", nome: "Os apontamentos a chegar do Claude, na aula aberta" },
+  { id: "html-no-texto", nome: "Apontamentos com HTML que faz parte do texto: editar noutro sítio não muda nada dele" },
+  { id: "por-registar", nome: "A editar, com o texto guardado e a data da edição por registar: escreve e espera" },
   { id: "html-mau", nome: "Apontamentos com HTML mau: nada pode acontecer" },
   { id: "falhou", nome: "Um trabalho falhado, com o vídeo em falta" },
   { id: "pausa", nome: "O Claude sem sessão, com apontamentos à espera" },
@@ -69,6 +71,9 @@ export interface Simulado extends Api {
   /** As cópias das versões que entraram em conflito: nome e texto. */
   copias(tema: string): [string, string][];
   tirarAula(tema: string): void;
+  /** A próxima gravação guarda o texto e não a data da edição, e diz isto. */
+  falharRegisto(aviso: string): void;
+  editadoEm(tema: string): string | null;
   /** A fila começa a gerar os apontamentos desta aula. */
   gerarPorFora(tema: string): void;
   /** Os casos que se veem com uma aula já aberta: abre-a, e faz o que falta para o caso aparecer. */
@@ -225,6 +230,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
   };
   const porNotas = (a: Aula, notas: string) => void detalhes.set(a.pasta, { ...detalhes.get(a.pasta), notas });
   const versaoDe = (t: string) => `${t.length}-${[...t].reduce((n, c) => (n * 31 + c.codePointAt(0)!) | 0, 7)}`;
+  let semRegisto: string | null = null;
   const guardar = (p: PedidoGuardar): Guardados => {
     const a = existe(p.aula);
     const atual = notasDa(a);
@@ -236,10 +242,14 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       conflito = `apontamentos.conflito-${q.getFullYear()}-${n(q.getMonth() + 1)}-${n(q.getDate())}-${n(q.getHours())}${n(q.getMinutes())}.md`;
       d.copias = [...(d.copias ?? []), [conflito, atual]];
     }
-    const editadoAntes = d.editadoEm ?? null;
-    Object.assign(d, { notas: p.texto, editadoEm: p.repor ? p.editadoEm : new Date().toISOString() });
-    d.edicoesManuais = d.editadoEm !== null;
-    return { versao: versaoDe(p.texto), conflito, editadoAntes, aviso: null };
+    d.notas = p.texto;
+    const aviso = semRegisto;
+    semRegisto = null;
+    if (!aviso) {
+      d.editadoEm = p.repor ? p.editadoEm : new Date().toISOString();
+      d.edicoesManuais = d.editadoEm !== null;
+    }
+    return { versao: versaoDe(p.texto), conflito, aviso };
   };
   const mudarNotas = (tema: string, texto: string) => {
     porNotas(encontrar(tema), texto);
@@ -292,6 +302,9 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       ];
       break;
     }
+    case "html-no-texto":
+      porNotas(encontrar("Derivadas"), HTML_NO_TEXTO);
+      break;
     case "html-mau":
       porNotas(encontrar("Derivadas"), HTML_MAU);
       break;
@@ -543,6 +556,8 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
     notasDe: (tema) => notasDa(encontrar(tema)),
     mudarNotas,
     copias: (tema) => detalhes.get(encontrar(tema).pasta)?.copias ?? [],
+    falharRegisto: (aviso) => void (semRegisto = aviso),
+    editadoEm: (tema) => detalhes.get(encontrar(tema).pasta)?.editadoEm ?? null,
     tirarAula(tema) {
       const c = daRaiz().find((x) => x.aulas.some((a) => a.tema === tema))!;
       c.aulas = c.aulas.filter((a) => a.tema !== tema);
@@ -553,7 +568,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       emitir("fila", null);
     },
     async demonstrar(loja) {
-      const comAula = ["apontamentos", "editar", "mudou-por-fora", "conflito", "nao-grava", "a-escrever", "html-mau"];
+      const comAula = ["apontamentos", "editar", "mudou-por-fora", "conflito", "nao-grava", "a-escrever", "html-mau", "html-no-texto", "por-registar"];
       if (!comAula.includes(caso)) return;
       const a = encontrar("Derivadas");
       loja.abrirAula(a.chave);
@@ -561,10 +576,11 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         let n = 0;
         setInterval(() => mudarNotas("Derivadas", DERIVADAS.replace("## Definição", `## Juntado no Mac\n\n${"Uma frase escrita noutro computador. ".repeat(++n * 3)}\n\n## Definição`)), 6000);
       }
-      if (!["editar", "conflito", "nao-grava"].includes(caso)) return;
+      if (!["editar", "conflito", "nao-grava", "por-registar"].includes(caso)) return;
       while (loja.e.desenhada !== a.chave) await new Promise((r) => setTimeout(r, 50));
       await loja.comecarEdicao();
       if (caso === "conflito") mudarNotas("Derivadas", `${DERIVADAS}\n- Escrito no Mac ao mesmo tempo.\n`);
+      if (caso === "por-registar") semRegisto = "O texto ficou guardado, mas não o registo de que o mudaste à mão, em aula.json: não se conseguiu gravar o ficheiro: está em uso.";
       if (caso === "nao-grava") falhasDeSempre.set("guardarApontamentos", { codigo: "disco", mensagem: "Não foi possível guardar os apontamentos: não se conseguiu gravar o ficheiro: o disco está cheio." });
     },
     pedirFecho: (motivo) => emitir("fecho-pedido", motivo),
@@ -592,7 +608,7 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         const d = detalhes.get(pasta) ?? {};
         return {
           pasta, video: d.video ?? null, transcricaoPorLer: d.porLer ?? null,
-          apontamentos: a.temApontamentos ? { texto: notasDa(a), versao: versaoDe(notasDa(a)) } : null, apontamentosPorLer: null, imagens: "/tests/dados/aula/",
+          apontamentos: a.temApontamentos ? { texto: notasDa(a), versao: versaoDe(notasDa(a)), editadoEm: detalhes.get(a.pasta)?.editadoEm ?? null } : null, apontamentosPorLer: null, imagens: "/tests/dados/aula/",
           transcricao: a.temTranscricao && !d.porLer ? { idioma: "pt", modelo: "ggml-large-v3-turbo-q5_0.bin", duracao: 5520, segmentos } : null,
           gerar: d.gerar ?? { pode: true, aviso: null }, ultimaGeracao: a.temApontamentos ? "subscrição · 12 400 + 6100 tokens" : null,
           geradaEm: a.temApontamentos ? a.criadaEm : null, edicoesManuais: d.edicoesManuais ?? false,

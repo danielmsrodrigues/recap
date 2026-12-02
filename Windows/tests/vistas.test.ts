@@ -109,7 +109,7 @@ describe("as três colunas", () => {
     aulaDaLista("Derivadas").click();
     await calma();
     expect(texto(q(".detalhe h1"))).toBe("Aula 4 · Derivadas");
-    expect(texto(q(".detalhe .subtitulo"))).toContain("Cálculo · 26 de novembro de 2026");
+    expect(texto(q(".detalhe .subtitulo"))).toContain("Cálculo · 26 nov 2026");
     expect(aulaDaLista("Derivadas").getAttribute("aria-selected")).toBe("true");
     await verTranscricao();
     const linhas = todos(".transcricao li");

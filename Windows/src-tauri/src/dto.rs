@@ -248,6 +248,8 @@ pub struct ApontamentosDto {
     pub texto: String,
     /// Devolve-se ao gravar: diz se o ficheiro mudou entretanto.
     pub versao: String,
+    /// Quando se editaram à mão pela última vez, para o repor se se descartar uma edição.
+    pub editado_em: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -268,8 +270,6 @@ pub struct GuardadosDto {
     pub versao: String,
     /// O ficheiro tinha mudado por fora: a outra versão está na pasta da aula, com este nome.
     pub conflito: Option<String>,
-    /// A data da última edição antes desta gravação, para a repor se se descartar.
-    pub editado_antes: Option<String>,
     /// O texto ficou guardado, mas houve algo que não.
     pub aviso: Option<String>,
 }

@@ -81,17 +81,29 @@ fn fora_da_aula_ou_do_que_e_imagem_nao_se_serve_nada() {
     assert!(recusada(imagem(&pedido("recap-aula://localhost/outro/slides/slide-001.png"), |id| c.b.app.pasta_mostrada(id))));
 }
 
+/// A página pede duas aulas ao mesmo tempo (sai-se de uma e abre-se outra) e o último pedido a acabar pode ser o da de que se
+/// saiu: servem-se as imagens das últimas que se pediram, e só dessas.
 #[test]
-fn so_a_aula_que_se_esta_a_ver() {
+fn as_das_ultimas_aulas_pedidas_seja_qual_for_a_ordem_das_respostas() {
     let c = com_imagens();
-    let outra = c.b.aula("Álgebra", "2026-10-08_Aula 2", "Aula 2", dia(2026, 10, 8));
-    escrever(&outra.join("slides/slide-001.png"), "outra");
+    let aula = |n: u32| {
+        let a = c.b.aula("Álgebra", &format!("2026-11-{n:02}_Aula {n}"), "Aula", dia(2026, 11, n));
+        escrever(&a.join("slides/slide-001.png"), &format!("da {n}"));
+        a
+    };
+    let ver = |base: &str| imagem(&pedido(&format!("{base}slides/slide-001.png")), |id| c.b.app.pasta_mostrada(id));
+    let outra = aula(1);
     let base = c.b.app.aula(&s(&outra)).unwrap().imagens;
     assert_ne!(base, c.base);
-    assert!(recusada(c.pedir("slides/slide-001.png")));
-    assert_eq!(imagem(&pedido(&format!("{base}slides/slide-001.png")), |id| c.b.app.pasta_mostrada(id)).body(), b"outra");
+    // A resposta atrasada da primeira, depois da segunda.
+    assert_eq!(c.b.app.aula(&s(&c.aula)).unwrap().imagens, c.base);
+    assert_eq!((ver(&base).body().as_slice(), ver(&c.base).body().as_slice()), (&b"da 1"[..], &b"um"[..]));
     // Nem o endereço diz onde está.
     assert!(!base.contains("lgebra") && !base.contains("Aula"));
+    // Ficam poucas: ver muitas aulas não deixa as pastas todas à mostra.
+    let bases: Vec<String> = (2..8).map(|n| c.b.app.aula(&s(&aula(n))).unwrap().imagens).collect();
+    assert!(recusada(ver(&base)) && recusada(ver(&c.base)));
+    assert_eq!(bases.iter().filter(|b| ver(b).status() == 200).count(), 4);
 }
 
 #[test]
@@ -156,9 +168,9 @@ fn caminhos_compridos_tambem() {
 
 fn web(nome: &str) -> Option<Vec<u8>> {
     let pasta = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Web");
-    // As nossas três fazem-se em `scripts/partilhados.mjs`.
+    // As nossas fazem-se em `scripts/partilhados.mjs`.
     match nome {
-        "notas.html" | "ponte.js" | "notas.css" => Some(nome.as_bytes().to_vec()),
+        "notas.html" | "ponte.js" | "html.js" | "notas.css" => Some(nome.as_bytes().to_vec()),
         _ => fs::read(pasta.join(nome)).ok(),
     }
 }
@@ -167,7 +179,7 @@ fn web(nome: &str) -> Option<Vec<u8>> {
 fn a_pagina_so_tem_os_ficheiros_dela() {
     let pedir = |uri: &str| pagina(&pedido(uri), web);
     for (caminho, tipo) in [
-        ("notas.html", "text/html; charset=utf-8"), ("ponte.js", "text/javascript; charset=utf-8"), ("notas.css", "text/css; charset=utf-8"),
+        ("notas.html", "text/html; charset=utf-8"), ("ponte.js", "text/javascript; charset=utf-8"), ("html.js", "text/javascript; charset=utf-8"), ("notas.css", "text/css; charset=utf-8"),
         ("notes.js", "text/javascript; charset=utf-8"), ("notes.css", "text/css; charset=utf-8"), ("marked.umd.js", "text/javascript; charset=utf-8"),
         ("katex/katex.min.js", "text/javascript; charset=utf-8"), ("katex/katex.min.css", "text/css; charset=utf-8"),
         ("katex/fonts/KaTeX_Main-Regular.woff2", "font/woff2"), ("mermaid/mermaid.min.js", "text/javascript; charset=utf-8"),

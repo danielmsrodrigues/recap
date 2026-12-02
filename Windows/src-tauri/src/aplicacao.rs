@@ -11,7 +11,7 @@ use crate::apontamentos;
 use crate::definicoes::DefinicoesGuardadas;
 use crate::descargas::{Descargas, Quem};
 use crate::dto::*;
-use crate::esquema::AulaMostrada;
+use crate::esquema::AulasMostradas;
 use crate::servicos::EscolhaDeModelo;
 use crate::sistema::Sistema;
 use crate::vigia::{dentro_de, Armar, Proprias, Vigia};
@@ -84,7 +84,7 @@ pub struct Aplicacao {
     /// O primeiro pedido de fecho que a página ainda não disse que mostra.
     fecho_por_ver: Mutex<Option<Instant>>,
     verificado: Mutex<Option<Verificado>>,
-    mostrada: AulaMostrada,
+    mostradas: AulasMostradas,
     /// A página está a editar uns apontamentos, e só ela sabe o que falta gravar.
     a_editar: AtomicBool,
 }
@@ -146,7 +146,7 @@ impl Aplicacao {
                 pagina_pronta: AtomicBool::new(false),
                 fecho_por_ver: Mutex::default(),
                 verificado: Mutex::default(),
-                mostrada: AulaMostrada::default(),
+                mostradas: AulasMostradas::default(),
                 a_editar: AtomicBool::new(false),
             }
         })
@@ -297,7 +297,7 @@ impl Aplicacao {
             Err(e) => (None, Some(e.to_string())),
         };
         let (notas, notas_por_ler) = match apontamentos::ler(&p) {
-            Ok(n) => (n.map(|n| ApontamentosDto { texto: n.texto, versao: n.versao }), None),
+            Ok(n) => (n.map(|n| ApontamentosDto { texto: n.texto, versao: n.versao, editado_em: meta.editado_em.map(iso) }), None),
             Err(e) => (None, Some(e.to_string())),
         };
         let gerar = pode_gerar(&p, p.parent().unwrap_or(&p));
@@ -309,7 +309,7 @@ impl Aplicacao {
             transcricao_por_ler: por_ler,
             apontamentos: notas,
             apontamentos_por_ler: notas_por_ler,
-            imagens: self.mostrada.mostrar(&p),
+            imagens: self.mostradas.mostrar(&p),
             gerar: GerarDto { pode: gerar != PodeGerar::NaoTemGuiaDoMac, aviso: gerar.mensagem().map(String::from) },
             ultima_geracao: ultima.map(|g| g.resumo()),
             gerada_em: ultima.map(|g| iso(g.data)),
@@ -322,9 +322,9 @@ impl Aplicacao {
         Ok(lida.map_err(|e| do_disco("Não foi possível ler esta aula", e))?.valor)
     }
 
-    /// A pasta da aula que se está a ver, se este é o `id` dela no endereço das imagens.
+    /// A pasta de uma das últimas aulas pedidas, se este é o `id` dela no endereço das imagens.
     pub fn pasta_mostrada(&self, id: &str) -> Option<PathBuf> {
-        self.mostrada.pasta(id)
+        self.mostradas.pasta(id)
     }
 
     /// O que se está a editar. Ver `apontamentos.rs`.
@@ -337,15 +337,11 @@ impl Aplicacao {
         guardados.conflito.iter().for_each(|c| self.proprias.registar(c));
         // Com o texto no disco, não registar a edição é só um aviso (é o que avisa antes de gerar de novo por cima dela).
         let editado_em = if p.repor { p.editado_em.and_then(|d| d.parse().ok()) } else { Some(Utc::now()) };
-        let mut antes = None;
-        let registada = insistir(|| {
-            alterar_aula(&aula, |m| antes = std::mem::replace(&mut m.editado_em, editado_em))
-        });
+        let registada = insistir(|| alterar_aula(&aula, |m| m.editado_em = editado_em));
         self.proprias.registar(&aula.join(AULA_JSON));
         Ok(GuardadosDto {
             versao: guardados.versao,
             conflito: guardados.conflito.and_then(|c| Some(c.file_name()?.to_string_lossy().into_owned())),
-            editado_antes: antes.map(iso),
             aviso: registada.err().map(|e| format!("O texto ficou guardado, mas não o registo de que o mudaste à mão, em aula.json: {e}.")),
         })
     }

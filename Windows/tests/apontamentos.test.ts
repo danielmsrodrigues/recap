@@ -76,6 +76,16 @@ const escrever = async (t: string) => {
   novo.dispatchEvent(new p.janela.Event("input", { bubbles: true }));
   await calma();
 };
+/** A página continua a trabalhar, mas o que ela manda fica à espera. Devolve como se solta (as primeiras `n`, ou tudo). */
+const segurar = () => {
+  const { postMessage } = p.janela.parent;
+  const seguradas: [unknown, string][] = [];
+  p.janela.parent.postMessage = (d: unknown, o: string) => void seguradas.push([d, o]);
+  return (n?: number) => {
+    if (n === undefined) p.janela.parent.postMessage = postMessage;
+    seguradas.splice(0, n ?? Infinity).forEach(([d, o]) => postMessage(d, o));
+  };
+};
 const DISCO_CHEIO = { codigo: "disco", mensagem: "Não foi possível guardar os apontamentos: não se conseguiu gravar o ficheiro: o disco está cheio." };
 
 describe("ler", () => {
@@ -489,6 +499,161 @@ describe("editar", () => {
     expect(api.notasDe("Derivadas")).toContain("x");
   });
 
+  it("uma_resposta_atrasada_nunca_escreve_uma_aula_por_cima_de_outra", async () => {
+    await abrir();
+    const a = api.notasDe("Derivadas");
+    const b = api.notasDe("Continuidade");
+    await carregar("Editar");
+    await escrever("o texto de A");
+    // A página para: recebe os pedidos e não responde.
+    p.janela.postMessage = () => undefined;
+    Object.defineProperty(q("iframe")!, "contentWindow", { configurable: true, get: () => p.janela });
+    aulaDaLista("Continuidade").click();
+    await passar(8500);
+    expect(tituloDaFolha()).toBe("O que escreveste não ficou guardado");
+    await carregar("Sair e perder", folha()!);
+    expect(texto(q(".detalhe h1"))).toBe("Aula 3 · Continuidade");
+    // E volta a abrir, já com a outra aula.
+    p.fechar();
+    p = encherIframe(q("iframe") as HTMLIFrameElement);
+    await passar(60_000);
+    expect(texto(conteudo())).toContain("Aula 3");
+    expect([api.notasDe("Derivadas"), api.notasDe("Continuidade"), gravacoes(), aEditar()]).toEqual([a, b, [], false]);
+  });
+
+  it("uma_resposta_que_chega_depois_de_se_sair_e_perder_nao_se_grava", async () => {
+    await abrir();
+    const a = api.notasDe("Derivadas");
+    await carregar("Editar");
+    await escrever("perdido");
+    const soltar = segurar();
+    aulaDaLista("Continuidade").click();
+    await passar(8500);
+    await carregar("Sair e perder", folha()!);
+    soltar();
+    await passar(60_000);
+    expect([gravacoes(), api.notasDe("Derivadas")]).toEqual([[], a]);
+  });
+
+  it("editar_e_sair_logo_nao_deixa_a_outra_aula_aberta_a_escrita", async () => {
+    await abrir();
+    // Como a sério: a página responde um pouco depois de cada pedido.
+    const soltar = segurar();
+    botao("Editar")!.click();
+    await calma();
+    aulaDaLista("Continuidade").click();
+    for (let i = 0; i < 6; i++) {
+      await calma();
+      soltar(1);
+    }
+    soltar();
+    await calma();
+    expect(texto(q(".detalhe h1"))).toBe("Aula 3 · Continuidade");
+    expect([aEditar(), q(".edicao"), app.loja.e.edicao]).toEqual([false, null, null]);
+    expect(api.chamadas.filter((c) => c.nome === "aEditar").at(-1)?.pedido ?? false).toBe(false);
+    expect(folha()).toBeNull();
+  });
+
+  it("sair_de_uma_aula_a_editar_nao_a_volta_a_pedir", async () => {
+    await abrir();
+    const a = app.loja.e.aberta!.pasta;
+    await carregar("Editar");
+    await escrever("x");
+    const antes = api.chamadas.length;
+    aulaDaLista("Continuidade").click();
+    await calma();
+    // As imagens são das aulas que se pedem: a de que se sai não pode ser a última.
+    expect(api.chamadas.slice(antes).filter((c) => c.nome === "aula").map((c) => c.pedido)).not.toContain(a);
+  });
+
+  it("descartar_sem_conseguir_gravar_fica_a_tentar_e_acaba_sozinho", async () => {
+    await abrir();
+    const original = api.notasDe("Derivadas");
+    await carregar("Editar");
+    await escrever("lixo");
+    await passar(1600);
+    api.falhar("guardarApontamentos", DISCO_CHEIO);
+    await carregar("Descartar");
+    await carregar("Descartar", folha()!);
+    expect(aEditar()).toBe(true);
+    expect(texto(q('.edicao [role="alert"]'))).toContain("volta a tentar repor");
+    await passar(6000);
+    expect([api.notasDe("Derivadas"), aEditar(), q(".edicao")]).toEqual([original, false, null]);
+    expect(texto(conteudo())).not.toContain("lixo");
+  });
+
+  it("depois_de_um_descartar_falhado_concluido_fica_com_o_texto", async () => {
+    await abrir();
+    await carregar("Editar");
+    await escrever("afinal fica");
+    await passar(1600);
+    await escrever("e isto também");
+    api.falhar("guardarApontamentos", DISCO_CHEIO);
+    await carregar("Descartar");
+    await carregar("Descartar", folha()!);
+    await carregar("Concluído");
+    expect(aEditar()).toBe(false);
+    expect(api.notasDe("Derivadas")).toContain("afinal fica\n\ne isto também");
+  });
+
+  it("escrever_depois_de_um_descartar_falhado_volta_a_gravar_o_texto", async () => {
+    await abrir();
+    await carregar("Editar");
+    await escrever("um");
+    await passar(1600);
+    api.falhar("guardarApontamentos", DISCO_CHEIO);
+    await carregar("Descartar");
+    await carregar("Descartar", folha()!);
+    await escrever("dois");
+    await passar(20_000);
+    expect([aEditar(), api.notasDe("Derivadas").includes("um\n\ndois")]).toEqual([true, true]);
+  });
+
+  it("sair_com_um_descartar_por_fazer_diz_o_que_fica_no_disco", async () => {
+    await abrir();
+    await carregar("Editar");
+    await escrever("lixo");
+    await passar(1600);
+    api.falharSempre("guardarApontamentos", DISCO_CHEIO);
+    await carregar("Descartar");
+    await carregar("Descartar", folha()!);
+    aulaDaLista("Continuidade").click();
+    await calma();
+    expect(tituloDaFolha()).toBe("As alterações ainda não foram descartadas");
+    expect(texto(folha())).toContain("ficam com o que se gravou");
+  });
+
+  it("se_so_falhou_o_registo_da_edicao_diz_so_isso_e_tenta_o_outra_vez", async () => {
+    await abrir();
+    await carregar("Editar");
+    api.falharRegisto("O texto ficou guardado, mas não o registo de que o mudaste à mão, em aula.json: está em uso.");
+    await escrever("guardado");
+    await passar(1600);
+    const aviso = texto(q(".edicao .mensagem"));
+    expect(aviso).toContain("O texto ficou guardado");
+    expect(aviso).not.toContain("O texto continua aqui");
+    expect(texto(q(".edicao .dito"))).toMatch(/^Guardado às/);
+    await passar(6000);
+    expect(q(".edicao .mensagem")).toBeNull();
+    expect(gravacoes().map((g) => g.texto)).toEqual([gravacoes()[0].texto, gravacoes()[0].texto]);
+    expect(app.loja.e.aberta && api.editadoEm("Derivadas")).toBeTruthy();
+    // E o texto não se volta a gravar sem razão.
+    await passar(60_000);
+    expect(gravacoes().length).toBe(2);
+  });
+
+  it("enquanto_nao_grava_a_barra_diz_por_guardar", async () => {
+    await abrir();
+    await carregar("Editar");
+    api.falharSempre("guardarApontamentos", DISCO_CHEIO);
+    await escrever("x");
+    await passar(1600);
+    expect(texto(q(".edicao .dito"))).toBe("Por guardar");
+    api.reparar();
+    await passar(6000);
+    expect(texto(q(".edicao .dito"))).toMatch(/^Guardado às/);
+  });
+
   it("uma_pagina_que_nao_fecha_a_edicao_nao_prende_ninguem_e_volta_a_abrir", async () => {
     await abrir();
     await carregar("Editar");
@@ -698,12 +863,63 @@ describe("fechar o Recap a editar", () => {
   });
 });
 
+describe("as perguntas que perdem coisas", () => {
+  const botoes = () => ({ forte: texto(q(".folha .principal")), foco: texto(document.activeElement), todos: todos(".folha footer button").map(texto) });
+
+  it.each([
+    ["sair_com_texto_por_gravar", "Ficar aqui", async () => {
+      await abrir();
+      await carregar("Editar");
+      api.falharSempre("guardarApontamentos", DISCO_CHEIO);
+      await escrever("x");
+      aulaDaLista("Continuidade").click();
+    }],
+    ["fechar_com_texto_por_gravar", "Ficar aqui", async () => {
+      await abrir();
+      await carregar("Editar");
+      api.falharSempre("guardarApontamentos", DISCO_CHEIO);
+      await escrever("x");
+      api.pedirFecho("aEditar");
+    }],
+    ["descartar_a_edicao", "Cancelar", async () => {
+      await abrir();
+      await carregar("Editar");
+      await escrever("x");
+      await carregar("Descartar");
+    }],
+    ["fechar_um_trabalho_por_gravar", "Cancelar", async () => {
+      await abrir("por-gravar", null);
+      q(".fila button")!.click();
+      await calma();
+      await carregar("Fechar", q(".trabalho")!);
+    }],
+    ["fechar_o_recap_com_trabalho_por_gravar", "Ficar aqui", async () => {
+      await abrir("por-gravar", null);
+      api.pedirFecho("porGuardar");
+    }],
+  ])("%s: o botão forte e o foco são os que não perdem nada", async (_, seguro, chegar) => {
+    await chegar();
+    await calma();
+    const b = botoes();
+    expect([b.forte, b.foco, b.todos.length, b.todos.at(-1)]).toEqual([seguro, seguro, 2, seguro]);
+  });
+});
+
 describe("html mau nos apontamentos", () => {
   it("nao_faz_nada", async () => {
     await abrir("html-mau", "Derivadas");
-    expect(conteudo().querySelector("script, iframe, style, meta, [onerror], [onload]")).toBeNull();
+    expect(conteudo().querySelector("script, iframe, style, meta, form, svg, [onerror], [onload], [id], [name], [style]:not(.katex *)")).toBeNull();
     expect(p.janela.apanhado).toBeUndefined();
     expect(texto(conteudo())).toContain("Este texto tem de se ler");
-    expect(api.chamadas.some((c) => ["abrirLigacao", "guardarApontamentos", "gerarApontamentos"].includes(c.nome))).toBe(false);
+    expect(texto(conteudo())).toContain("A página continua a funcionar");
+    // E editar outra coisa não leva nada dele.
+    const antes = api.notasDe("Derivadas");
+    await carregar("Editar");
+    await escrever("ACRESCENTADO");
+    await carregar("Concluído");
+    const depois = api.notasDe("Derivadas");
+    for (const l of antes.split("\n").filter((x) => /^<|^#/.test(x))) expect(depois).toContain(l);
+    expect(depois).toMatch(/uma fórmula e um momento \[00:28\]\.\n\nACRESCENTADO\n$/);
+    expect(api.chamadas.some((c) => ["abrirLigacao", "gerarApontamentos"].includes(c.nome))).toBe(false);
   });
 });

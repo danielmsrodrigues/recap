@@ -1,4 +1,4 @@
-//! O que a app serve à iframe dos apontamentos: a página deles e as imagens da aula aberta.
+//! O que a app serve à iframe dos apontamentos: a página deles e as imagens das últimas aulas abertas.
 //!
 //! Os apontamentos são Markdown que pode trazer HTML de outra pessoa (uma pasta partilhada) ou do Claude, por isso a página
 //! vive numa origem só dela, com uma CSP que só deixa correr os seus próprios ficheiros, e fala com a app por `postMessage`.
@@ -33,8 +33,8 @@ pub const CSP_DAS_NOTAS: &str = "default-src 'none'; script-src 'self'; style-sr
 const QUEM_A_MOSTRA: &str = if cfg!(debug_assertions) { "http://tauri.localhost tauri: http://localhost:1440" } else { "http://tauri.localhost" };
 
 /// Tudo o que a página tem. O resto da app (a própria janela) também está nos mesmos ficheiros embutidos e não é para aqui.
-const FICHEIROS: [&str; 11] = [
-    "notas.html", "ponte.js", "notas.css", "notes.js", "notes.css", "marked.umd.js", "katex/katex.min.js", "katex/katex.min.css", "mermaid/mermaid.min.js",
+const FICHEIROS: [&str; 12] = [
+    "notas.html", "ponte.js", "html.js", "notas.css", "notes.js", "notes.css", "marked.umd.js", "katex/katex.min.js", "katex/katex.min.css", "mermaid/mermaid.min.js",
     "turndown/turndown.js", "turndown/turndown-plugin-gfm.js",
 ];
 
@@ -98,7 +98,7 @@ pub fn pagina(pedido: &Request<Vec<u8>>, ler: impl Fn(&str) -> Option<Vec<u8>>) 
 }
 
 /// Uma imagem da aula aberta: `recap-aula://<id>/slides-pdf/pagina-07.jpg` ou, vinda do WebView2, `recap-aula://localhost/<id>/…`.
-/// `pasta_de` dá a pasta dessa aula, se for a que se está a ver.
+/// `pasta_de` dá a pasta dessa aula, se for uma das últimas que a página pediu.
 pub fn imagem(pedido: &Request<Vec<u8>>, pasta_de: impl Fn(&str) -> Option<PathBuf>) -> Response<Vec<u8>> {
     let uri = pedido.uri();
     let caminho = uri.path().strip_prefix('/').unwrap_or_default();
@@ -164,9 +164,13 @@ fn descodificar(texto: &str) -> Option<String> {
     String::from_utf8(saida).ok()
 }
 
-/// A aula que se está a ver: só dela é que saem imagens.
+/// Quantas aulas se servem. A página pede a que abre enquanto ainda chega a resposta da que fechou, por qualquer ordem: só com
+/// a última, as imagens da que está à vista podiam ser recusadas.
+const MOSTRADAS: usize = 4;
+
+/// As últimas aulas que a página pediu: só delas é que saem imagens.
 #[derive(Default)]
-pub struct AulaMostrada(Mutex<Option<Mostrada>>);
+pub struct AulasMostradas(Mutex<Vec<Mostrada>>);
 
 struct Mostrada {
     id: String,
@@ -174,22 +178,25 @@ struct Mostrada {
     imagens: u64,
 }
 
-impl AulaMostrada {
-    /// Passa a ser esta. Devolve o início do endereço das imagens dela, que muda se elas mudarem: enquanto a página não fecha,
-    /// o WebView2 mostra o que já tem de um endereço, e as páginas de um PDF trocado têm os mesmos nomes.
+impl AulasMostradas {
+    /// Passa a servir esta. Devolve o início do endereço das imagens dela, que muda se elas mudarem: enquanto a página não
+    /// fecha, o WebView2 mostra o que já tem de um endereço, e as páginas de um PDF trocado têm os mesmos nomes.
     pub fn mostrar(&self, pasta: &Path) -> String {
         let imagens = assinatura_das_imagens(pasta);
-        let mut atual = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let a_mesma = atual.as_ref().filter(|m| m.imagens == imagens && mesmo_caminho(&m.pasta, pasta)).map(|m| m.id.clone());
-        let id = a_mesma.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-        let base = format!("{AULA}://{id}/");
-        *atual = Some(Mostrada { id, pasta: pasta.to_path_buf(), imagens });
+        let mut aulas = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let a_mesma = aulas.iter().position(|m| m.imagens == imagens && mesmo_caminho(&m.pasta, pasta)).map(|i| aulas.remove(i));
+        let m = a_mesma.unwrap_or_else(|| Mostrada { id: uuid::Uuid::new_v4().simple().to_string(), pasta: pasta.to_path_buf(), imagens });
+        let base = format!("{AULA}://{}/", m.id);
+        aulas.push(m);
+        if aulas.len() > MOSTRADAS {
+            aulas.remove(0);
+        }
         base
     }
 
     pub fn pasta(&self, id: &str) -> Option<PathBuf> {
-        let atual = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        atual.as_ref().filter(|m| m.id == id).map(|m| m.pasta.clone())
+        let aulas = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        aulas.iter().find(|m| m.id == id).map(|m| m.pasta.clone())
     }
 }
 

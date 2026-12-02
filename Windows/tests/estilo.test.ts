@@ -52,6 +52,25 @@ describe("o estilo", () => {
     }
   });
 
+  it("a_barra_de_edicao_cabe_numa_linha_a_1280_e_em_duas_a_900", () => {
+    const medida = (re: RegExp) => Number(re.exec(css)![1]);
+    const icones = 6 * medida(/\.ferramentas \.so-icone \{ width: (\d+)px/);
+    const riscos = 4 * (1 + 2 * medida(/\.edicao \.risco \{[^}]*margin-inline: (\d+)px/));
+    const folgas = 11 * medida(/\.edicao \.ferramentas \{[^}]*gap: (\d+)px/);
+    const ferramentas = medida(/\.edicao \.escolha \{ width: (\d+)px/) + icones + medida(/\.com-menu \.botao \{[^}]*width: (\d+)px/) + riscos + folgas;
+    const fim = medida(/\.edicao \.fim \{[^}]*flex: 1 1 (\d+)px/);
+    const [, barra, lista] = /grid-template-columns: clamp\((.*?)\) clamp\((.*?)\) minmax/.exec(css)!;
+    const coluna = (janela: number) => {
+      const larga = (c: string) => {
+        const [min, vw, max] = c.split(", ").map(parseFloat);
+        return Math.min(max, Math.max(min, (janela * vw) / 100));
+      };
+      return janela - larga(barra) - larga(lista) - 2 * medida(/\.barra-das-notas\.edicao \{ padding-inline: (\d+)px/);
+    };
+    expect(ferramentas + 8 + fim).toBeLessThanOrEqual(coluna(1280));
+    expect(Math.max(ferramentas, fim)).toBeLessThanOrEqual(coluna(900));
+  });
+
   it("o_texto_que_nao_cabe_na_procura_acaba_em_reticencias", () => {
     expect(css).toMatch(/input::placeholder\s*\{[^}]*text-overflow: ellipsis/);
   });

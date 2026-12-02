@@ -35,6 +35,7 @@
     messageHandlers[nome] = {
       postMessage(valor) {
         if (nome === "procura") ultimaProcura = valor;
+        if (nome === "perguntar" && typeof valor === "string") valor = htmlDasNotas.depois(valor);
         mandar({ tipo: "mensagem", nome, valor });
       },
     };
@@ -76,15 +77,24 @@
     mostrar(md, base, emStreaming, outro) {
       const novo = outro !== documento || (emStreaming && !aChegar);
       const lugar = novo || emStreaming ? null : guardarLugar();
+      // Uma edição é de um documento: outro nunca fica aberto à escrita, sem ninguém que o grave.
+      if (outro !== documento && aEditar()) definirEdicao(false);
       if (novo) limpar();
       documento = outro;
       aChegar = emStreaming;
-      renderMarkdown(md, emStreaming, endereco(base));
+      renderMarkdown(htmlDasNotas.antes(md), emStreaming, endereco(base));
       if (novo && !emStreaming) window.scrollTo(0, 0);
       if (lugar) voltarAoLugar(lugar);
     },
-    editar: (ligar) => definirEdicao(!!ligar),
-    markdown: () => obterMarkdown(),
+    /** `outro`: o documento que se pensa que está aqui. Com outro na página, recusa-se. */
+    editar(ligar, outro) {
+      soDe(outro);
+      definirEdicao(!!ligar);
+    },
+    markdown(outro) {
+      soDe(outro);
+      return htmlDasNotas.depois(obterMarkdown());
+    },
     comando: (nome, valor) => comando(nome, valor),
     /** Procura o primeiro destes textos que exista na página. */
     procurar(termos) {
@@ -104,6 +114,10 @@
       }
     },
   };
+
+  function soDe(outro) {
+    if (outro != null && outro !== documento) throw new Error("A página já mostra outros apontamentos.");
+  }
 
   /** O `notes.js` escreve `recap-aula://<aula>/…`; o WebView2 só conhece isso como `http://recap-aula.localhost/<aula>/…`. */
   function endereco(base) {
@@ -144,30 +158,6 @@
     for (const ev of ["wheel", "keydown", "pointerdown"]) window.addEventListener(ev, () => fim.abort(), { signal: fim.signal, passive: true });
     setTimeout(() => fim.abort(), 2000);
   }
-
-  // MARK: HTML dos apontamentos
-
-  // A CSP já não deixa correr nem carregar nada. Isto tira o que ainda podia estragar a página: trocar de endereço, esconder
-  // o texto, tapar a janela, ou passar à frente de uma função dela com um `id` ou um `name`.
-  const PROIBIDAS = "script, style, link, meta, base, iframe, frame, frameset, object, embed, portal, template, noscript, title";
-  const SUSPEITO = /<\/?(?:script|style|link|meta|base|i?frame|frameset|object|embed|portal|template|noscript|title|svg|math)\b|[\s/"'](?:id|name|style|on\w+|autofocus|contenteditable|srcdoc)\b/i;
-
-  function limparHTML(html) {
-    if (!SUSPEITO.test(html)) return html;
-    const corpo = new DOMParser().parseFromString("<body>" + html, "text/html").body;
-    corpo.querySelectorAll(PROIBIDAS).forEach((e) => e.remove());
-    for (const e of corpo.querySelectorAll("*")) {
-      for (const a of Array.from(e.attributes)) {
-        if (/^(?:id|name|on.*|autofocus|contenteditable|srcdoc)$/i.test(a.name)) e.removeAttribute(a.name);
-      }
-      if (e.style) {
-        e.style.removeProperty("position");
-        e.style.removeProperty("z-index");
-      }
-    }
-    return corpo.innerHTML;
-  }
-  document.addEventListener("DOMContentLoaded", () => marked.use({ hooks: { postprocess: limparHTML } }), { once: true });
 
   // MARK: Teclas
 

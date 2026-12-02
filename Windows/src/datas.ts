@@ -13,10 +13,9 @@ export function dataCurta(d: string | Date): string {
   return `${x.getDate()} ${MESES[x.getMonth()].slice(0, 3)}`;
 }
 
-/** "3 de outubro de 2026" */
-export function dataLonga(d: string | Date): string {
-  const x = dataDe(d);
-  return `${x.getDate()} de ${MESES[x.getMonth()]} de ${x.getFullYear()}`;
+/** "3 out 2026", sem se partir ao meio. */
+export function dataComAno(d: string | Date): string {
+  return `${dataCurta(d)} ${dataDe(d).getFullYear()}`.replaceAll(" ", "\u00a0");
 }
 
 /** "Quarta-feira, 21 de outubro" */

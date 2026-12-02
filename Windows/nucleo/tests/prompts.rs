@@ -13,6 +13,26 @@ const LINGUA: &str = "Apontamentos/Services/LinguaApontamentos.swift";
 const IDIOMA: &str = "Apontamentos/Services/IdiomaAula.swift";
 const PROMPT_NOTAS: &str = "Apontamentos/Resources/prompt_sistema_default.md";
 
+#[path = "../prompt_do_mac.rs"]
+mod prompt_do_mac;
+
+/// O git no Windows tira os textos do repositório com CRLF: o que vai para dentro do executável não pode mudar com isso.
+#[test]
+fn o_prompt_leva_as_quebras_de_linha_do_mac_venha_da_copia_ou_do_original() {
+    let mac = swift::fonte(PROMPT_NOTAS);
+    assert!(!SISTEMA_NOTAS.contains('\r'));
+    let do_windows = mac.replace('\n', "\r\n");
+    let p = comum::Pasta::nova();
+    let nucleo = p.caminho("Windows/nucleo");
+    std::fs::create_dir_all(&nucleo).unwrap();
+    assert_eq!(prompt_do_mac::ler(&nucleo), None);
+    comum::escrever(&p.caminho(PROMPT_NOTAS), &do_windows);
+    assert!(prompt_do_mac::ler(&nucleo).as_deref() == Some(mac.as_str()), "do original");
+    std::fs::remove_file(p.caminho(PROMPT_NOTAS)).unwrap();
+    comum::escrever(&nucleo.join(prompt_do_mac::COPIA), &do_windows);
+    assert!(prompt_do_mac::ler(&nucleo).as_deref() == Some(mac.as_str()), "da cópia");
+}
+
 fn comeca_por<'a>(lits: &'a [Literal], inicio: &str) -> &'a Literal {
     lits.iter()
         .find(|l| l.pecas[0].starts_with(inicio))

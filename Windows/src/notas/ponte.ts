@@ -113,6 +113,9 @@ interface Pedido {
   ok: (v: any) => void;
   falha: (e: Error) => void;
   relogio: ReturnType<typeof setTimeout>;
+  /** Só vale para este documento. */
+  documento: string | null;
+  mandado: boolean;
 }
 
 export class Notas {
@@ -127,7 +130,8 @@ export class Notas {
   private porMostrar: Documento | null = null;
   private desenhadaEm = 0;
   private relogio?: ReturnType<typeof setTimeout>;
-  private aEditar = false;
+  /** O documento que se está a editar. */
+  private aEditar: string | null = null;
   private coresDoWindows: unknown = null;
 
   /** Liga-se à iframe acabada de criar, antes de ela carregar. */
@@ -190,13 +194,35 @@ export class Notas {
     this.mostrado = null;
   }
 
-  async editar(ligar: boolean): Promise<void> {
-    this.aEditar = ligar;
-    await this.pedir("editar", ligar);
+  /** Com `documento`, a página recusa se já mostra outro. Passar a mostrar outro acaba sempre a edição. */
+  async editar(ligar: boolean, documento?: string): Promise<void> {
+    this.aEditar = ligar ? (documento ?? this.mostrado?.documento ?? null) : null;
+    try {
+      await this.pedirDe(documento ?? null, "editar", ligar, documento ?? null);
+    } catch (e) {
+      if (ligar) this.aEditar = null;
+      throw e;
+    }
   }
 
-  markdown(): Promise<string> {
-    return this.pedir("markdown");
+  /** O texto da página. Com `documento`, só se for dele: uma resposta atrasada não traz o de outra aula. */
+  markdown(documento?: string): Promise<string> {
+    return this.pedirDe(documento ?? null, "markdown", documento ?? null);
+  }
+
+  /** Já ninguém quer saber deste documento: o que se pediu dele falha, e não se volta a pedir. */
+  largar(documento: string): void {
+    if (this.aEditar === documento) this.aEditar = null;
+    this.falhar((p) => p.documento === documento, "Já se saiu destes apontamentos.");
+  }
+
+  private falhar(quais: (p: Pedido) => boolean, mensagem: string): void {
+    for (const [id, p] of this.pedidos) {
+      if (!quais(p)) continue;
+      this.pedidos.delete(id);
+      clearTimeout(p.relogio);
+      p.falha(new Error(mensagem));
+    }
   }
 
   comando(nome: string, valor?: string): Promise<void> {
@@ -246,20 +272,25 @@ export class Notas {
   }
 
   private pedir<T>(nome: string, ...args: unknown[]): Promise<T> {
+    return this.pedirDe(null, nome, ...args);
+  }
+
+  private pedirDe<T>(documento: string | null, nome: string, ...args: unknown[]): Promise<T> {
     return new Promise((ok, falha) => {
       const id = ++this.ultimo;
       const relogio = setTimeout(() => {
         this.pedidos.delete(id);
         falha(new Error("A página dos apontamentos não respondeu."));
       }, nome === "editar" ? PRAZO_EDITAR : PRAZO);
-      const p: Pedido = { nome, args, ok, falha, relogio };
+      const p: Pedido = { nome, args, ok, falha, relogio, documento, mandado: false };
       this.pedidos.set(id, p);
       if (this.pronta) this.mandarPedido(id, p);
     });
   }
 
-  private mandarPedido(id: number, { nome, args }: Pedido): void {
-    this.mandar({ tipo: "pedido", id, nome, args });
+  private mandarPedido(id: number, p: Pedido): void {
+    p.mandado = true;
+    this.mandar({ tipo: "pedido", id, nome: p.nome, args: p.args });
   }
 
   private mandar(m: object): void {
@@ -267,8 +298,10 @@ export class Notas {
   }
 
   private readonly carregou = (): void => {
-    // Também quando volta a carregar sozinha: nada do que se tinha pedido vai ter resposta.
+    // Também quando volta a carregar sozinha: nada do que se tinha pedido vai ter resposta, e pedi-lo outra vez era pedi-lo a
+    // uma página que pode já ter outra aula.
     this.pronta = false;
+    this.falhar((p) => p.mandado, "A página dos apontamentos voltou a abrir.");
     this.mandar({ tipo: "ola" });
   };
 
@@ -280,7 +313,8 @@ export class Notas {
     if (this.coresDoWindows) this.semResposta("cores", this.coresDoWindows);
     this.porMostrar ??= this.mostrado;
     this.desenhar();
-    if (this.aEditar && !aEspera.some(([, p]) => p.nome === "editar")) this.semResposta("editar", true);
+    const editar = this.aEditar !== null && this.aEditar === this.mostrado?.documento && !aEspera.some(([, p]) => p.nome === "editar");
+    if (editar) this.semResposta("editar", true, this.aEditar);
     aEspera.forEach(([id, p]) => this.mandarPedido(id, p));
   }
 

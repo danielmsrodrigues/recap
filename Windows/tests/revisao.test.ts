@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { estadoDaCadeira, matizes, porDia, porRever, proximaPorRever, semana, semestres, sigla } from "../src/revisao";
-import { dataCurta, dataLonga, duracao, megas, nomeDoDia, tempo } from "../src/datas";
+import { dataComAno, dataCurta, duracao, megas, nomeDoDia, tempo } from "../src/datas";
 import type { Aula, Cadeira, Caminho, Chave } from "../src/tipos";
 
 const chave = (t: string) => t as Chave;
@@ -70,7 +70,7 @@ describe("revisao, igual ao Mac", () => {
 
   it("datas_e_tamanhos", () => {
     const d = new Date(2026, 9, 3, 12).toISOString();
-    expect([dataCurta(d), dataLonga(d)]).toEqual(["3 out", "3 de outubro de 2026"]);
+    expect([dataCurta(d), dataComAno(d)]).toEqual(["3 out", "3\u00a0out\u00a02026"]);
     expect([tempo(0), tempo(65.9), tempo(5399)]).toEqual(["00:00", "01:05", "89:59"]);
     expect([duracao(40), duracao(2700), duracao(5520)]).toEqual(["40 s", "45 min", "1 h 32 min"]);
     expect(megas(574_041_195)).toBe("574 MB");

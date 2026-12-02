@@ -4,7 +4,7 @@
 
 import { botao, botaoIcone, vazio } from "../componentes/comuns";
 import { icone, pilulaPdf } from "../componentes/icones";
-import { dataLonga, duracao } from "../datas";
+import { dataComAno, duracao } from "../datas";
 import { h, type Filho, type No } from "../dom";
 import { ativo, type Loja, type Separador } from "../estado";
 import type { Aula, AulaAberta, Job } from "../tipos";
@@ -83,9 +83,9 @@ function cabecalho(loja: Loja, aula: Aula, aberta: AulaAberta | null, job: Job |
   const ocupada = !!job && ativo(job);
   const { edicao } = loja.e;
   const naoEdita = loja.porqueNaoEdita();
-  const gerado = aberta?.geradaEm ? `Apontamentos de ${dataLonga(aberta.geradaEm)}` : null;
+  const gerado = aberta?.geradaEm ? `Apontamentos de\u00a0${dataComAno(aberta.geradaEm)}` : null;
   const estado = aula.temApontamentos ? null : aula.temTranscricao ? "Sem apontamentos" : "Por transcrever";
-  const subtitulo = [aula.cadeira, dataLonga(aula.data), aula.duracao !== null && duracao(aula.duracao), estado, gerado].filter(Boolean).join(" · ");
+  const subtitulo = [aula.cadeira, dataComAno(aula.data), aula.duracao !== null && duracao(aula.duracao), estado, gerado].filter(Boolean).join(" · ");
   const pede = aula.temApontamentos || !!aberta?.gerar.aviso;
   const gerar = (aula.temApontamentos ? "Gerar de novo" : "Gerar apontamentos") + (pede ? "…" : "");
   const naoPode = aberta !== null && !aberta.gerar.pode;
