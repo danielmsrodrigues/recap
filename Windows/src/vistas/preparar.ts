@@ -16,7 +16,7 @@ export function folhaPreparar(loja: Loja, aVerificar: boolean, parada: boolean):
   const fechar = () => loja.fecharFolha("preparar");
   return dialogo({
     id: "preparar", titulo: "Preparar o Recap", classe: "larga", parada, aoFechar: fechar,
-    cabeca: h("span", { classe: "logotipo", "aria-hidden": "true" }, "R", h("span", { classe: "ponto" }, ".")),
+    cabeca: h("span", { classe: "logotipo", "aria-hidden": "true" }),
     corpo: p
       ? [h("p", { classe: "nota" }, "Dois passos, só desta vez."), h("ol", { classe: "passos" }, claude(loja, p, aVerificar), modelo(loja, p))]
       : h("p", { classe: "nota", role: "status" }, "A ver o que falta…"),

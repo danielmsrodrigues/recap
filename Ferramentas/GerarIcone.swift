@@ -91,6 +91,8 @@ try gravar("mac-1024.png", opaco: false) { ctx in
     ctx.restoreGState()
     desenhar(ctx, claro, caixa: caixa, cantos: 185)
 }
+// Windows: a mesma forma sem margem nem sombra, que lá os ícones enchem o quadrado.
+try gravar("windows-1024.png", opaco: false) { desenhar($0, claro, caixa: CGRect(x: 16, y: 16, width: 992, height: 992), cantos: 223) }
 // iOS: até às bordas e opaco.
 try gravar("ios-1024.png", opaco: true) { desenhar($0, claro, caixa: CGRect(x: 0, y: 0, width: 1024, height: 1024), cantos: nil) }
 try gravar("ios-1024-escuro.png", opaco: true) { desenhar($0, escuro, caixa: CGRect(x: 0, y: 0, width: 1024, height: 1024), cantos: nil) }
@@ -99,3 +101,7 @@ try gravar("ios-1024-escuro.png", opaco: true) { desenhar($0, escuro, caixa: CGR
 //   for t in 16 32 128 256 512; do
 //     sips -z $t $t mac-1024.png --out icon_${t}x${t}.png; sips -z $((t*2)) $((t*2)) mac-1024.png --out icon_${t}x${t}@2x.png
 //   done
+//
+// Os do Windows, também a partir do de 1024 (na pasta Windows; o `tauri icon` faz mais ficheiros do que os que se usam):
+//   npx tauri icon windows-1024.png -o <pasta>   →  src-tauri/icons/{32x32,128x128,128x128@2x,icon}.png e icon.ico
+//   sips -z 96 96 windows-1024.png --out src/recap.png

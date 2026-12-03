@@ -1275,20 +1275,13 @@ textarea.codigo { min-height: 120px; font: 13px/20px var(--letra-codigo); }
 .ficheiro span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .logotipo {
-  display: grid;
-  grid-auto-flow: column;
   flex: none;
-  place-content: center;
   width: 40px;
   height: 40px;
-  border: 1px solid var(--traco);
   border-radius: 9px;
-  background: #fff;
-  font: 800 22px/1 var(--letra-grande);
-  color: #111;
+  box-shadow: 0 0 0 1px var(--traco);
+  background: url("./recap.png") center / contain;
 }
-
-.logotipo .ponto { color: #e5383b; }
 
 .passos { display: grid; gap: 12px; }
 
