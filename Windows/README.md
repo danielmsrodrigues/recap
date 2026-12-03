@@ -24,7 +24,7 @@ Desinstalar tira o programa e deixa o resto.
 
 Duas coisas que convém saber:
 
-- Se uma atualização ficar a meio (faltou a luz, por exemplo) e o Recap não abrir, descarrega o instalador e corre-o outra vez. As aulas não são tocadas.
+- Se uma atualização ficar a meio (faltou a luz, por exemplo) e o Recap não abrir, descarrega o instalador e corre-o outra vez (quem não tem acesso ao repo das versões tem de o pedir). As aulas não são tocadas.
 - De um vídeo com várias faixas de som, só se lê a primeira.
 
 ## Desenvolver
@@ -64,45 +64,67 @@ O que precisa do Windows a correr testa-se no Actions. O que precisa de um PC a 
 
 O instalador compila-se no GitHub Actions, no workflow `Windows` (`.github/workflows/windows.yml`). Compila os motores, corre os testes, faz o instalador e confirma que não passa dos 15 MB. Depois instala-o, transcreve uma aula pequena com ele, instala por cima e desinstala.
 
-O instalador fica no artefacto `recap-windows-instalador` da corrida. O Actions não assina nem publica nada.
+O instalador fica no artefacto `recap-windows-instalador` da corrida. Serve para experimentar: não traz o token das atualizações, por isso não procura versões novas nem fala nelas. O Actions não assina nem publica nada.
 
 ## Publicar
 
-Publica-se a partir do Mac que tem a chave, com `gh` autenticado. As versões ficam em [danielmsrodrigues/recap-windows](https://github.com/danielmsrodrigues/recap-windows), à parte porque as apps do Mac leem a última release do repo `recap`.
+Publica-se a partir do Mac que tem a chave e o token, com `gh` autenticado, o `cargo-xwin` e o NSIS (`brew install makensis`). As versões ficam em [danielmsrodrigues/recap-windows](https://github.com/danielmsrodrigues/recap-windows), um repo privado. É à parte porque as apps do Mac leem a última release do repo `recap`.
+
+O instalador que se publica é compilado neste Mac, com os motores que a corrida do Actions fez. Não é o do Actions porque leva dentro o token que lê o repo das versões, e tudo o que o Actions faz é público.
 
 1. Sobe a versão em `package.json`, `src-tauri/tauri.conf.json`, nos três `Cargo.toml` (`nucleo`, `motor`, `src-tauri`) e em `VERSAO`, em `nucleo/src/lib.rs`. Corre `npm install` e `cargo check` para os ficheiros `lock` acompanharem, e `npm test`, que confirma que são todas iguais.
 2. Faz commit e push, e espera que a corrida desse commit fique verde.
-3. Escreve num ficheiro de texto o que muda. É o que a pessoa lê antes de instalar.
-4. Ensaia. Isto faz tudo menos publicar:
+3. Escreve num ficheiro de texto, fora desta pasta, o que muda. É o que a pessoa lê antes de instalar.
+4. Ensaia. Isto compila, assina e confere; do GitHub, só lê:
 
    ```bash
-   node scripts/publicar.mjs --notas notas.txt
+   node scripts/publicar.mjs --notas ~/notas.txt
    ```
 
-5. Publica:
+   No fim diz onde ficou o instalador. Experimenta-o num PC: o teste do Actions foi com o dele.
+
+5. Publica. Compila outra vez e põe tudo no GitHub:
 
    ```bash
-   node scripts/publicar.mjs --notas notas.txt --publicar
+   node scripts/publicar.mjs --notas ~/notas.txt --publicar
    ```
 
-O script recusa uma corrida que não seja de um push (as pedidas à mão podem não trazer o motor da placa gráfica) ou que não seja do commit onde estás, uma versão já publicada ou mais antiga do que a última, e um instalador assinado com outra chave. Se falhar a meio de publicar, pode ficar um rascunho no GitHub: apaga-o antes de tentar outra vez.
+O script recusa:
 
-Os Recap instalados procuram uma versão nova uma vez por dia, ao abrir, e só a instalam quando a pessoa carrega no botão.
+- mudanças por gravar, ou uma corrida que não seja do commit onde estás;
+- uma corrida que não seja de um push: as pedidas à mão podem não trazer o motor da placa gráfica;
+- uma versão já publicada, ou mais antiga do que a última;
+- um instalador com mais de 15 MB, sem o token, ou assinado com outra chave;
+- um repo das versões que não seja privado.
+
+O `latest.json` é a última coisa a mudar, por isso uma publicação que falhe a meio não chega a ninguém. Antes de tentar outra vez, confirma que o `latest.json` do repo não fala nessa versão e apaga o que ficou, com o número certo:
+
+```bash
+gh release delete v1.2.3 -R danielmsrodrigues/recap-windows --cleanup-tag
+```
+
+Os Recap instalados procuram uma versão nova uma vez por dia, ao abrir, e só a instalam quando a pessoa carrega no botão. O primeiro instalador tem de se mandar à pessoa: o repo é privado, e ela não consegue ir lá buscá-lo.
 
 ### Antes da primeira versão
 
-1. Cria o repo público, já com um ficheiro (sem nenhum commit não se criam releases):
+O repo e a chave já existem. A chave privada está em `~/.tauri/recap-windows.key`, sem palavra-passe, e a pública em `plugins.updater.pubkey`, em `src-tauri/tauri.conf.json`. Guarda uma cópia da privada fora deste Mac. Sem ela, os Recap já instalados não aceitam mais nenhuma versão, e cada pessoa tem de instalar outra vez à mão. A chave nunca entra no repo.
+
+Falta o token com que a app lê o repo das versões:
+
+1. No GitHub, em Settings → Developer settings → Personal access tokens → Fine-grained tokens, carrega em "Generate new token".
+2. Em "Repository access" escolhe "Only select repositories" e só o `recap-windows`.
+3. Em "Permissions" dá só "Contents", em "Read-only" (o "Metadata" vem sozinho).
+4. Em "Expiration" escolhe a data mais distante que te deixar, e aponta-a.
+5. Guarda-o em `~/.tauri/recap-windows-update-token`. Isto pede-o sem o mostrar nem o deixar no histórico:
 
    ```bash
-   gh repo create danielmsrodrigues/recap-windows --public --add-readme
+   (umask 077; read -rs "t?Token: "; print -r -- "$t" > ~/.tauri/recap-windows-update-token)
    ```
 
-2. Cria a chave. Pede uma palavra-passe, que depois faz falta em cada publicação:
+**O token vai dentro do instalador, e quem tiver o instalador consegue tirá-lo de lá.** Só dá para ler o que está no `recap-windows`, ou seja, os instaladores. Por isso não pode ter mais permissões nem mais repos, e nesse repo não se guarda mais nada. Nunca entra no Actions nem neste repo, que é público.
 
-   ```bash
-   npx tauri signer generate -w ~/.tauri/recap-windows.key
-   ```
+Quando o token expira, ou se o apagares, os Recap instalados continuam a trabalhar, mas deixam de ver versões novas: ao abrir não dizem nada, e "Procurar atualizações" responde que não conseguiu. Só se resolve instalando à mão um instalador com um token novo. Para não se chegar aí, algumas semanas antes da data:
 
-3. Copia o conteúdo de `~/.tauri/recap-windows.key.pub` para `plugins.updater.pubkey`, em `src-tauri/tauri.conf.json`. Enquanto essa linha estiver vazia, a app não procura atualizações nem fala nelas, e o script recusa-se a publicar.
-
-Guarda uma cópia da chave privada e da palavra-passe fora deste Mac. Sem elas, os Recap já instalados não aceitam mais nenhuma versão, e cada pessoa tem de instalar outra vez à mão. A chave nunca entra no repo.
+1. Cria um segundo token igual. Não uses o "Regenerate" do antigo, que o desliga logo.
+2. Põe-no no ficheiro e publica uma versão. Os Recap recebem-na com o token antigo e ficam com o novo.
+3. Apaga o antigo só depois de toda a gente ter atualizado.

@@ -13,7 +13,7 @@ Se um passo não der o que está escrito, aponta o número, o que apareceu e tir
 
 ## Instalar
 
-1. Descarrega `Recap_…_x64-setup.exe`: da release, ou do artefacto `recap-windows-instalador` da corrida do Actions (vem num zip).
+1. Traz para o PC o `Recap_…_x64-setup.exe`. O que se publica sai do `scripts/publicar.mjs`, no Mac, e está na release do repo `recap-windows`, que é privado: descarrega-o com a tua conta, ou manda-o para o PC. Para os passos 2 a 21 e 25 também serve o do artefacto `recap-windows-instalador` da corrida do Actions (vem num zip).
    **Esperado:** cerca de 10 MB, nunca mais de 15.
 2. Abre-o.
    **Esperado:** o SmartScreen diz "O Windows protegeu o seu PC", porque o instalador não tem certificado da Microsoft. Carrega em "Mais informações" e em "Executar mesmo assim". Se o botão não aparecer, ou se o antivírus o apagar, aponta.
@@ -69,14 +69,14 @@ Se um passo não der o que está escrito, aponta o número, o que apareceu e tir
 
 ## Atualizar e desinstalar
 
-Os passos 22 e 23 só se podem fazer quando houver duas versões publicadas.
+Os passos 22 a 24 precisam de um instalador feito pelo `scripts/publicar.mjs`: o do Actions não traz o token das atualizações, e nele a parte "Versão" das Definições não existe. Os passos 22 e 23 só se podem fazer quando houver duas versões publicadas.
 
 22. Com a versão antiga instalada, abre o Recap.
     **Esperado:** em baixo, à esquerda, aparece "Versão nova: …". Nada se instala sozinho.
 23. Põe uma aula a transcrever, carrega nesse botão e em "Instalar e reabrir".
     **Esperado:** avisa que há uma aula a ser processada. Responde "Instalar agora": o Recap fecha, instala e volta a abrir na versão nova. A aula continua na fila e as outras estão como estavam. Aponta se o SmartScreen ou o antivírus se meteram.
 24. Desliga a internet, e em Definições → Geral → "Versão" carrega em "Procurar atualizações".
-    **Esperado:** diz que não foi possível e para veres a ligação. Fecha e abre o Recap ainda sem internet: não aparece nenhum aviso sobre isto. Enquanto não houver versões publicadas, a parte "Versão" não existe.
+    **Esperado:** diz que não foi possível e para veres a ligação. Fecha e abre o Recap ainda sem internet: não aparece nenhum aviso sobre isto.
 25. Desinstala em Definições do Windows → Aplicações → Recap.
     **Esperado:** o programa sai do menu Iniciar. A pasta `Aulas` e a pasta `%APPDATA%\Recap` continuam lá.
     A caixa do desinstalador que fala em apagar os dados da aplicação só apaga o que a janela guardou (tamanhos, última escolha). As aulas, as definições, os modelos e a chave da API ficam, com ou sem ela. Para os tirar à mão:

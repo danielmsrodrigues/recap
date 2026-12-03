@@ -136,8 +136,8 @@ Até à fase 3, uma geração no Windows que traga a secção "Sobre a cadeira" 
 
 - **Onde se trabalha:** um clone do `recap` em `Repositórios Pill/recap-windows`, numa branch própria. O repo em `MyProjects` não se toca.
 - **Compilar:** GitHub Actions em `windows-latest`, com arranque manual ou por tag `win-v*`. O repo é público, por isso em princípio não se paga.
-- **Publicar:** num repo público próprio, `recap-windows`, com o instalador NSIS por utilizador (sem administrador) e o `latest.json`. Tem de ser à parte porque as apps do Mac leem `releases/latest` do repo `recap` e exigem lá um `Recap.zip`.
-- **Atualizações:** o updater do Tauri, com uma chave de assinatura nova, só do Recap. A chave privada fica em `~/.tauri` e nos segredos do Actions, nunca no repo.
+- **Publicar:** num repo privado próprio, `recap-windows` (decidido a 3 de dezembro; era para ser público), com o instalador NSIS por utilizador (sem administrador) e o `latest.json`. Tem de ser à parte porque as apps do Mac leem `releases/latest` do repo `recap` e exigem lá um `Recap.zip`.
+- **Atualizações:** o updater do Tauri, com uma chave de assinatura nova, só do Recap. A chave privada fica só em `~/.tauri`. Como no Facet, a app lê o repo com um token só de leitura que vai dentro do instalador; por isso o instalador que se publica compila-se no Mac, e não no Actions, que é público.
 - **Sem certificado da Microsoft:** na primeira instalação o SmartScreen avisa, como já deve acontecer com o Facet. As instruções explicam-no.
 - Numeração própria, a começar em 0.1.0.
 

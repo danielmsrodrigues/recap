@@ -138,7 +138,7 @@ pub fn run() {
         .plugin(so_a_app())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            app.manage(Atualizacoes::novas(cfg!(windows) && atualizacoes::tem_chave(app.config())));
+            app.manage(Atualizacoes::novas(atualizacoes::token(app.config(), atualizacoes::TOKEN).filter(|_| cfg!(windows))));
             let aplicacao = criar_aplicacao(app.handle())?;
             app.manage(aplicacao.clone());
             async_runtime::spawn_blocking(move || aplicacao.arrancar());
