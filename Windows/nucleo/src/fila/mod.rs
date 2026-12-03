@@ -372,9 +372,13 @@ impl Fila {
     pub fn repetir(&self, id: Uuid) {
         self.com(id, |t| {
             if !t.ativo() {
+                let cancelado = t.estado == EstadoJob::Cancelado;
                 t.reiniciar();
                 t.quedas = 0;
-                t.por_guardar.iter_mut().for_each(|p| p.repetido = true);
+                // Só quem cancelou e volta atrás está a pedir outros; nos restantes, é guardar os que já se pagaram.
+                if cancelado {
+                    t.por_guardar.iter_mut().for_each(|p| p.repetido = true);
+                }
             }
         });
         if self.interior.estado().jobs.iter().any(|t| t.id == id && t.job.gerar_apontamentos) {

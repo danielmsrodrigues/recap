@@ -105,6 +105,13 @@ impl Guardada {
         for j in self.jobs {
             // Se falta a própria pasta das aulas (um disco por ligar), não se sabe nada da aula: fica na fila.
             if falta(&j.pasta_aula) && !falta(raiz) {
+                if j.por_guardar.is_some() {
+                    let mut t = j.repor();
+                    t.reiniciar();
+                    t.falhar(PorGuardar::sem_a_aula(&t.job.pasta_aula));
+                    trabalhos.push(t);
+                    continue;
+                }
                 avisos.push(format!("A aula \"{}\" já não está na pasta das aulas e saiu da fila.", j.titulo));
             } else {
                 trabalhos.push(j.repor());

@@ -1126,7 +1126,7 @@ fn os_apontamentos_feitos_que_nao_se_guardaram_nao_se_voltam_a_pagar() {
     }
 }
 
-/// Se a aula tem outra transcrição, os apontamentos por guardar eram da antiga: geram-se de novo.
+/// Se a aula tem outra transcrição, os apontamentos por guardar eram da antiga: quem os pede de novo quer os desta.
 #[test]
 fn apontamentos_por_guardar_de_outra_transcricao_nao_servem() {
     let c = Caso::novo();
@@ -1142,7 +1142,7 @@ fn apontamentos_por_guardar_de_outra_transcricao_nao_servem() {
     let outra = fs::read_to_string(aula.join("transcricao.json")).unwrap().replace("10:00:00Z", "11:00:00Z");
     fs::write(aula.join("transcricao.json"), outra).unwrap();
     c.s.claude.responder(resposta("# novas\n\nX"));
-    f.repetir(id);
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
     esperar(&f, id, EstadoJob::Concluido);
     assert!(fs::read_to_string(aula.join("apontamentos.md")).unwrap().starts_with("# Aula 1 · Novas"));
 }
@@ -1231,7 +1231,8 @@ fn com_apontamentos_por_guardar(c: &Caso) -> (Fila, Uuid, PathBuf) {
     (f, id, aula)
 }
 
-/// Mudar o modelo, o esforço ou a língua e pedir outra vez é querer outros apontamentos.
+/// Mudar o modelo, o esforço ou a língua e pedir outra vez é querer outros apontamentos. "Tentar de novo" é só guardar os que já se
+/// pagaram, tenha mudado o que mudar.
 #[test]
 fn apontamentos_por_guardar_feitos_com_outras_escolhas_nao_servem() {
     let modelo = |c: &Caso| c.s.opcoes.lock().unwrap().modelo = "claude-opus-5-5".into();
@@ -1240,15 +1241,110 @@ fn apontamentos_por_guardar_feitos_com_outras_escolhas_nao_servem() {
     let nada = |_: &Caso| ();
     let casos: [(&str, &dyn Fn(&Caso), usize); 4] = [("modelo", &modelo, 2), ("esforço", &esforco, 2), ("língua", &lingua, 2), ("nada", &nada, 1)];
     for (o_que, mudar, pedidos) in casos {
-        let c = Caso::novo();
-        let (f, id, _) = com_apontamentos_por_guardar(&c);
-        mudar(&c);
-        c.s.claude.responder(resposta("# novas\n\nX"));
-        f.repetir(id);
-        let v = esperar(&f, id, EstadoJob::Concluido);
-        assert_eq!(c.s.claude.pedidos_de_notas(), pedidos, "{o_que}");
-        assert_eq!(v.avisos.len(), 2 - pedidos, "{o_que}: {:?}", v.avisos);
+        for por_juntar in [true, false] {
+            let c = Caso::novo();
+            let (f, mut id, aula) = com_apontamentos_por_guardar(&c);
+            mudar(&c);
+            c.s.claude.responder(resposta("# novas\n\nX"));
+            let pedidos = if por_juntar { pedidos } else { 1 };
+            if por_juntar {
+                id = f.juntar(Job::so_apontamentos(aula, "Aula 1"));
+            } else {
+                f.repetir(id);
+            }
+            let v = esperar(&f, id, EstadoJob::Concluido);
+            assert_eq!(c.s.claude.pedidos_de_notas(), pedidos, "{o_que}, {por_juntar}");
+            assert_eq!(v.avisos.len(), 2 - pedidos, "{o_que}, {por_juntar}: {:?}", v.avisos);
+        }
     }
+}
+
+/// O pedido novo aceitou os que havia e voltou a não os conseguir guardar: a partir daí são os dele.
+#[test]
+fn tentar_de_novo_depois_de_um_pedido_novo_tambem_os_guarda() {
+    let c = Caso::novo();
+    let (f, _, aula) = com_apontamentos_por_guardar(&c);
+    escrever(&aula.join("apontamentos.anterior.md/ocupado"), "outra vez");
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    esperar(&f, id, EstadoJob::Falhou);
+    fs::remove_dir_all(aula.join("apontamentos.anterior.md")).unwrap();
+    c.s.opcoes.lock().unwrap().modelo = "claude-opus-5-5".into();
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+}
+
+/// O mesmo depois de a app morrer duas vezes com eles por guardar, ainda que a transcrição já seja outra.
+#[test]
+fn tentar_de_novo_depois_de_duas_quedas_guarda_os_que_se_pagaram() {
+    let c = Caso::novo();
+    let (f, id, aula) = presa_nas_explicacoes(&c);
+    let copia = c.copia_da_fila("morreu.json");
+    f.cancelar(id);
+    drop(f);
+    let mut guardada: Value = serde_json::from_slice(&fs::read(&copia).unwrap()).unwrap();
+    assert_eq!(guardada["jobs"][0]["estado"], "aCorrer");
+    guardada["jobs"][0]["quedas"] = json!(1);
+    fs::write(&copia, guardada.to_string()).unwrap();
+    let outra = fs::read_to_string(aula.join("transcricao.json")).unwrap().replace("10:00:00Z", "11:00:00Z");
+    fs::write(aula.join("transcricao.json"), outra).unwrap();
+    c.s.opcoes.lock().unwrap().modelo = "claude-opus-5-5".into();
+    let f = c.fila_em(&copia);
+    f.recuperar();
+    assert!(vista(&f, id).erro.unwrap().contains("duas vezes"));
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+    assert!(ler_notas(&aula, "apontamentos.md").starts_with("# Aula 1 · Derivadas"));
+}
+
+/// O `fila.json` é a única cópia: a aula mudar de sítio, ou faltar por uns tempos, não a apaga.
+#[test]
+fn uma_aula_que_mudou_de_sitio_nao_perde_os_apontamentos_por_guardar() {
+    for falhado in [false, true] {
+        let c = Caso::novo();
+        let (f, id, aula) = if falhado { com_apontamentos_por_guardar(&c) } else { presa_nas_explicacoes(&c) };
+        drop(f);
+        let fora = c.pasta.caminho("Aulas/Outra cadeira/mudou");
+        fs::create_dir_all(fora.parent().unwrap()).unwrap();
+        fs::rename(&aula, &fora).unwrap();
+        // Abrir e fechar duas vezes, e tentar ainda sem ela.
+        for _ in 0..2 {
+            let f = c.fila();
+            assert!(f.recuperar().is_empty());
+            for tentar in [false, true] {
+                if tentar {
+                    f.repetir(id);
+                }
+                let v = esperar(&f, id, EstadoJob::Falhou);
+                assert!(v.por_guardar && !v.perde_se_ao_fechar, "{v:?}");
+                let erro = v.erro.unwrap();
+                assert!(erro.contains("já não está onde estava") && erro.contains("Tentar de novo"), "{erro}");
+                assert!(!aula.exists());
+            }
+        }
+        fs::rename(&fora, &aula).unwrap();
+        let f = c.fila();
+        f.recuperar();
+        f.repetir(id);
+        esperar(&f, id, EstadoJob::Concluido);
+        assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+        assert!(ler_notas(&aula, "apontamentos.md").starts_with("# Aula 1 · Derivadas"));
+        assert_eq!(ler_notas(&aula, "apontamentos.anterior.md"), "antigos");
+    }
+}
+
+/// Só quem tira o trabalho da fila os deita fora.
+#[test]
+fn tirar_da_fila_uma_aula_que_mudou_de_sitio_esquece_os_apontamentos() {
+    let c = Caso::novo();
+    let (f, id, aula) = com_apontamentos_por_guardar(&c);
+    drop(f);
+    fs::remove_dir_all(&aula).unwrap();
+    let f = c.fila();
+    f.recuperar();
+    f.remover(id);
+    assert_eq!(c.guardada(), json!({"jobs": []}));
 }
 
 /// Quem cancela e pede de novo quer uma geração nova, e não a que deitou fora.

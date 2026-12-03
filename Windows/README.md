@@ -73,7 +73,14 @@ Publica-se a partir do Mac que tem a chave e o token, com `gh` autenticado, o `c
 O instalador que se publica é compilado neste Mac, com os motores que a corrida do Actions fez. Não é o do Actions porque leva dentro o token que lê o repo das versões, e tudo o que o Actions faz é público.
 
 1. Sobe a versão em `package.json`, `src-tauri/tauri.conf.json`, nos três `Cargo.toml` (`nucleo`, `motor`, `src-tauri`) e em `VERSAO`, em `nucleo/src/lib.rs`. Corre `npm install` e `cargo check` para os ficheiros `lock` acompanharem, e `npm test`, que confirma que são todas iguais.
-2. Faz commit e push, e espera que a corrida desse commit fique verde.
+2. Faz commit e push, e põe nesse commit a etiqueta `win-v` com o número da versão. É ela que põe o Actions a correr: um push ao `main` não corre o workflow do Windows, e uma corrida pedida à mão não serve para publicar.
+
+   ```bash
+   git tag win-v1.2.3
+   git push origin win-v1.2.3
+   ```
+
+   Espera que a corrida fique verde. Se falhar, corrige, faz commit e põe a etiqueta no commit novo: `git tag -f win-v1.2.3` e `git push -f origin win-v1.2.3`.
 3. Escreve num ficheiro de texto, fora desta pasta, o que muda. É o que a pessoa lê antes de instalar.
 4. Ensaia. Isto compila, assina e confere; do GitHub, só lê:
 

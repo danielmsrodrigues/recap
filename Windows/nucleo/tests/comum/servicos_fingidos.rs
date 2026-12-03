@@ -78,7 +78,7 @@ pub struct Contas {
 }
 
 pub struct ServicosFingidos {
-    pub raiz: PathBuf,
+    pub raiz: Mutex<PathBuf>,
     pub contas: Arc<Contas>,
     pub claude: Arc<ClaudeFingido>,
     pub sem_claude: Mutex<Option<ErroClaude>>,
@@ -101,7 +101,7 @@ pub struct ServicosFingidos {
 impl ServicosFingidos {
     pub fn novos(raiz: &Path) -> Arc<ServicosFingidos> {
         Arc::new(ServicosFingidos {
-            raiz: raiz.to_path_buf(),
+            raiz: Mutex::new(raiz.to_path_buf()),
             contas: Arc::default(),
             claude: Arc::default(),
             sem_claude: Mutex::default(),
@@ -217,7 +217,7 @@ impl PaginasPdf for ServicosFingidos {
 
 impl Servicos for ServicosFingidos {
     fn biblioteca(&self) -> Biblioteca {
-        Biblioteca::abrir(self.raiz.clone())
+        Biblioteca::abrir(self.raiz.lock().unwrap().clone())
     }
     fn abrir_audio(&self, video: &Path) -> Result<Box<dyn FonteAudio>, ErroAudio> {
         let nome = video.file_name().unwrap().to_string_lossy().into_owned();

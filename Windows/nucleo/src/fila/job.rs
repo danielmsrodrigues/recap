@@ -3,7 +3,7 @@
 use crate::geracao::ApontamentosFeitos;
 use crate::modelos::Transcricao;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -141,8 +141,15 @@ pub(super) struct PorGuardar {
     pub avisos: Vec<String>,
     /// O SHA-256 do `apontamentos.md` que se ia escrever: se for esse que lá está, são estes.
     pub escritos: Option<String>,
-    /// Alguém voltou a pedir os apontamentos desta aula: estes só servem se forem os que se fariam agora.
+    /// Alguém pediu outra vez os apontamentos desta aula (não é o "Tentar de novo"): estes só servem se forem os que se fariam agora.
     pub repetido: bool,
+}
+
+impl PorGuardar {
+    /// O `fila.json` é a única cópia deles: com a aula fora do sítio, o trabalho espera por ela em vez de sair da fila.
+    pub fn sem_a_aula(aula: &Path) -> String {
+        format!("A pasta desta aula já não está onde estava ({}). Os apontamentos que o Claude escreveu não se perderam: quando ela voltar, \"Tentar de novo\" guarda-os lá, sem os voltar a pedir.", aula.display())
+    }
 }
 
 /// Como estava a aula quando se começou a gerar os apontamentos: se a app morrer a meio, vê-se por aqui se já se trocaram.

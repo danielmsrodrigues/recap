@@ -183,6 +183,43 @@ fn com_uma_aula_na_fila_ou_a_editar_a_pasta_nao_muda() {
     assert!(b.app.cadeiras("").unwrap().cadeiras.is_empty());
 }
 
+/// Com o disco das aulas desligado a fila ainda não se leu, e por isso nada impede de mudar de pasta: o `fila.json` não pode ficar sem os
+/// apontamentos que o Claude já escreveu para uma aula da pasta antiga.
+#[test]
+fn mudar_de_pasta_com_a_antiga_em_falta_nao_perde_os_apontamentos_por_guardar() {
+    let b = banco();
+    let aula = b.aula("Álgebra", "2026-10-01_Aula 1", "Aula 1", dia(2026, 10, 1));
+    com_transcricao(&aula);
+    b.app.cadeiras("").unwrap();
+    fs::write(aula.join("apontamentos.md"), "antigos").unwrap();
+    fs::create_dir_all(aula.join("apontamentos.anterior.md/ocupado")).unwrap();
+    b.servicos.claude.responder(comum::claude_fingido::resposta("# matrizes\n\nX"));
+    b.app.gerar_apontamentos(&s(&aula)).unwrap();
+    ate("falhar", || b.job_da(&s(&aula)).estado == "falhou");
+    fs::remove_dir_all(aula.join("apontamentos.anterior.md")).unwrap();
+    let outra = b.pasta.caminho("Outras");
+    fs::create_dir_all(&outra).unwrap();
+    b.app.propor_pasta(outra.clone()).unwrap();
+    assert!(b.app.mudar_pasta(false).unwrap_err().mensagem.contains("falta gravar"));
+    b.app.terminar();
+
+    let fora = b.pasta.caminho("Desligado");
+    fs::rename(&b.raiz, &fora).unwrap();
+    let app = atualizacoes::banco_em(&b, "Recap/fila.json");
+    assert_eq!(app.cursos().unwrap_err().codigo, "semPasta");
+    app.propor_pasta(outra).unwrap();
+    app.mudar_pasta(false).unwrap();
+    *b.servicos.raiz.lock().unwrap() = b.pasta.caminho("Outras");
+    app.cursos().unwrap();
+    let job = || app.fila_estado(None).unwrap().jobs.remove(0);
+    assert!(job().estado == "falhou" && job().por_guardar, "{:?}", job());
+    fs::rename(&fora, &b.raiz).unwrap();
+    app.fila_repetir(&job().id).unwrap();
+    ate("guardarem-se", || job().estado == "concluido");
+    assert!(fs::read_to_string(aula.join("apontamentos.md")).unwrap().contains("Matrizes"));
+    assert_eq!(b.servicos.claude.pedidos_de_notas(), 1);
+}
+
 #[test]
 fn lembram_se_todas_as_pastas_que_ja_tiveram_aulas() {
     let b = banco();

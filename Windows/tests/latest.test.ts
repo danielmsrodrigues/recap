@@ -42,6 +42,11 @@ describe("latest.json", () => {
     expect(ler("../.github/workflows/windows.yml")).not.toContain("RECAP_UPDATE_TOKEN");
   });
 
+  it("a_etiqueta_que_o_readme_manda_por_faz_correr_o_actions", () => {
+    expect(ler("../.github/workflows/windows.yml")).toContain('tags: ["win-v*"]');
+    expect(ler("README.md")).toContain("git push origin win-v1.2.3");
+  });
+
   it("a_versao_e_a_mesma_em_todo_o_lado", () => {
     const versao = JSON.parse(ler("src-tauri/tauri.conf.json")).version;
     expect(JSON.parse(ler("package.json")).version).toBe(versao);
@@ -66,7 +71,7 @@ describe("publicar", () => {
   const TOKEN = "github_pat_inventado";
   const MOTORES = { "motor-cpu": ["recap-motor-cpu.exe"], "motor-vulkan": ["recap-motor-vulkan.exe"] };
   interface Mundo {
-    corrida: object; pubkey: string; versao: string; repo: object | null; releases: string[]; chaveExiste: boolean; mudancas: string; token: string | null; leitura: { estado: number; expira: string | null };
+    corrida: object | null; pubkey: string; versao: string; repo: object | null; releases: string[]; chaveExiste: boolean; mudancas: string; token: string | null; leitura: { estado: number; expira: string | null };
     motores: Record<string, string[]>; ficheiros: Record<string, Buffer>; programa: string; ramos: object[]; noRepo: object[]; asset: object; falha: string;
   }
   const normal = (): Mundo => ({
@@ -86,7 +91,7 @@ describe("publicar", () => {
     const gh = (...a: string[]) => {
       pedidos.push(a);
       if (mundo.falha && a.join(" ").includes(mundo.falha)) throw new Error("HTTP 502");
-      if (a[0] === "run" && a[1] === "list") return JSON.stringify([mundo.corrida]);
+      if (a[0] === "run" && a[1] === "list") return JSON.stringify(mundo.corrida ? [mundo.corrida] : []);
       if (a[0] === "run" && a[1] === "view") return JSON.stringify(mundo.corrida);
       if (a[0] === "run" && a[1] === "download") {
         const para = a[a.indexOf("-D") + 1];
@@ -178,6 +183,7 @@ describe("publicar", () => {
     ["com um token que dá mais do que ler um repo", { token: "ghp_inventado" }, "fine-grained"],
     ["com um token que o GitHub recusa", { leitura: { estado: 401, expira: null } }, "401"],
     ["com mudanças por gravar", { mudancas: " M Windows/src/api.ts\n" }, "src/api.ts"],
+    ["sem nenhuma corrida de um push", { corrida: null }, "git push origin win-v9.9.9"],
     ["com a corrida por acabar", corrida({ status: "in_progress", conclusion: "" }), "não acabou bem"],
     ["com a corrida vermelha", corrida({ conclusion: "failure" }), "não acabou bem"],
     ["com a corrida de outro commit", corrida({ headSha: "b".repeat(40) }), "commit"],

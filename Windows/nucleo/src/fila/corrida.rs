@@ -149,6 +149,9 @@ impl Corrida<'_> {
 
     pub fn executar(&self, motor: &mut Option<MotorAberto>) -> Result<Fim, Erro> {
         let pasta = self.job.pasta_aula.as_path();
+        if falta(pasta) && self.do_proprio(|t| t.por_guardar.is_some()) {
+            return Err(Erro::Falha(PorGuardar::sem_a_aula(pasta)));
+        }
         self.obter_transcricao(pasta, motor).map_err(|e| match e {
             Erro::Falha(m) if self.no_trabalho(|t| t.por_gravar.is_some()) => Erro::Falha(format!(
                 "{m} A transcrição não se perdeu: enquanto este trabalho estiver na fila e o Recap aberto, \"Tentar de novo\" só a volta a gravar."
@@ -377,7 +380,7 @@ impl Corrida<'_> {
             }
         }
         let transcricao = aula::ler_transcricao(pasta)?.ok_or(ErroGeracao::SemTranscricao)?;
-        // Quem voltou a pedir só quer os já feitos se forem os que se fariam agora.
+        // Quem pediu outra vez só quer os já feitos se forem os que se fariam agora.
         if let Some(p) = por_guardar.as_ref().filter(|p| p.repetido) {
             let servicos = &self.interior.servicos;
             let lingua = aula::abrir(&servicos.biblioteca(), pasta)?.lingua();
@@ -385,6 +388,8 @@ impl Corrida<'_> {
                 self.do_proprio(|t| t.por_guardar = None);
                 por_guardar = None;
             }
+            // Servem: se agora não se conseguirem guardar, "Tentar de novo" já não volta a perguntar.
+            self.do_proprio(|t| t.por_guardar.iter_mut().for_each(|p| p.repetido = false));
         }
         // Guardar o que já está feito não precisa do Claude.
         if por_guardar.is_none() && self.interior.estado().pausa.is_some() {

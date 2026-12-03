@@ -73,7 +73,7 @@ fn uma_atualizacao_que_nao_ficou_instalada_diz_se_ao_reabrir_e_so_uma_vez() {
     assert!(b.app.arranque().avisos.is_empty());
     // Ficou instalada: a versão de antes já não é esta.
     fs::write(b.pasta.caminho("Recap/definicoes.json"), r#"{"aAtualizarDe": "0.0.1"}"#).unwrap();
-    let outro = banco_em(&b);
+    let outro = banco_em(&b, "Recap/outra-fila.json");
     assert!(outro.arranque().avisos.is_empty());
 }
 
@@ -105,14 +105,14 @@ fn sair_para_instalar_com_os_apontamentos_por_guardar_nao_os_perde() {
 }
 
 /// O Recap aberto outra vez com as mesmas definições.
-fn banco_em(b: &Banco) -> Arc<Aplicacao> {
+pub fn banco_em(b: &Banco, fila: &str) -> Arc<Aplicacao> {
     Aplicacao::nova(Pecas {
         definicoes: Arc::new(DefinicoesGuardadas::nova(b.pasta.caminho("Recap/definicoes.json"), b.raiz.clone())),
         sistema: b.sistema.clone(),
         credenciais: b.cofre.clone(),
         servicos: b.servicos.clone(),
         descargas: Arc::new(Descargas::com(b.pasta.caminho("modelos"), sem_modelos())),
-        fila_json: b.pasta.caminho("Recap/outra-fila.json"),
+        fila_json: b.pasta.caminho(fila),
         vigiar: vigiar_a_serio(),
         avisar: Box::new(|_| ()),
     })
