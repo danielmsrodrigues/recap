@@ -4,8 +4,9 @@
 
 use crate::texto::montar;
 use crate::transcricao::IdiomaAula;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum LinguaApontamentos {
     #[default]
     PtPT,

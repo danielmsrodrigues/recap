@@ -109,7 +109,7 @@ describe("instalar", () => {
     await carregar("Agora não");
     expect([folha(), pedidos("descarregarAtualizacao")]).toEqual([null, []]);
     await instalarPelaBarra();
-    expect([pedidos("descarregarAtualizacao").length, pedidos("instalarAtualizacao")]).toEqual([1, [false]]);
+    expect([pedidos("descarregarAtualizacao").length, pedidos("instalarAtualizacao")]).toEqual([1, [[]]]);
     expect(texto(folha())).toContain("O Recap vai fechar-se");
   });
 
@@ -118,14 +118,25 @@ describe("instalar", () => {
     await instalarPelaBarra();
     expect(titulo()).toBe("Há uma aula a ser processada");
     expect(texto(folha())).toContain("continua quando voltares a abrir");
-    expect(pedidos("instalarAtualizacao")).toEqual([false]);
+    expect(pedidos("instalarAtualizacao")).toEqual([[]]);
     await carregar("Ficar aqui");
     // Nem se instala, nem o Recap pensa que se respondeu a um X.
-    expect([pedidos("instalarAtualizacao"), pedidos("fechar")]).toEqual([[false], []]);
+    expect([pedidos("instalarAtualizacao"), pedidos("fechar")]).toEqual([[[]], []]);
     expect(titulo()).toBe("Recap 0.2.0");
     await carregar("Instalar e reabrir");
     await carregar("Instalar agora");
-    expect(pedidos("instalarAtualizacao")).toEqual([false, false, true]);
+    expect(pedidos("instalarAtualizacao")).toEqual([[], [], ["aProcessar"]]);
+  });
+
+  it("um_motivo_que_apareceu_com_a_pergunta_aberta_pergunta_se_outra_vez", async () => {
+    await abrir("atualizacao-a-processar");
+    await instalarPelaBarra();
+    api.motivosParaNaoInstalar(["porGuardar"]);
+    await carregar("Instalar agora");
+    expect(titulo()).toBe("Há trabalho feito por guardar");
+    await carregar("Instalar agora");
+    expect(pedidos("instalarAtualizacao")).toEqual([[], ["aProcessar"], ["porGuardar"]]);
+    expect(texto(folha())).toContain("O Recap vai fechar-se");
   });
 
   it.each([
@@ -149,7 +160,7 @@ describe("instalar", () => {
     api.pedirFecho("aProcessar");
     await calma();
     await carregar("Fechar o Recap");
-    expect([pedidos("fechar"), pedidos("instalarAtualizacao")]).toEqual([[true], [false]]);
+    expect([pedidos("fechar"), pedidos("instalarAtualizacao")]).toEqual([[true], [[]]]);
   });
 
   it("se_nao_se_descarrega_diz_porque_e_deixa_tentar_outra_vez", async () => {
@@ -158,7 +169,7 @@ describe("instalar", () => {
     expect(texto(folha()!.querySelector('[role="alert"]'))).toContain("não é o que foi publicado");
     expect(pedidos("instalarAtualizacao")).toEqual([]);
     await carregar("Instalar e reabrir");
-    expect(pedidos("instalarAtualizacao")).toEqual([false]);
+    expect(pedidos("instalarAtualizacao")).toEqual([[]]);
   });
 
   it("fechar_a_folha_a_meio_do_download_desiste_de_instalar", async () => {
@@ -170,6 +181,34 @@ describe("instalar", () => {
     chegou();
     await calma();
     expect(pedidos("instalarAtualizacao")).toEqual([]);
+  });
+
+  it("desistir_e_voltar_a_abrir_a_folha_nao_instala_quando_o_download_antigo_acaba", async () => {
+    await abrir("atualizacao");
+    const chegou = api.adiar("descarregarAtualizacao");
+    await instalarPelaBarra();
+    await carregar("Agora não");
+    await carregar("Versão nova: 0.2.0");
+    chegou();
+    await calma();
+    expect(pedidos("instalarAtualizacao")).toEqual([]);
+    expect([titulo(), botao("Instalar e reabrir")!.disabled]).toEqual(["Recap 0.2.0", false]);
+  });
+
+  it("o_download_antigo_nao_mexe_na_folha_nova", async () => {
+    await abrir("atualizacao");
+    const antigo = api.adiar("descarregarAtualizacao");
+    await instalarPelaBarra();
+    await carregar("Agora não");
+    await carregar("Versão nova: 0.2.0");
+    const novo = api.adiar("descarregarAtualizacao");
+    await carregar("Instalar e reabrir");
+    antigo();
+    await calma();
+    expect([texto(folha()).includes("A descarregar"), pedidos("instalarAtualizacao")]).toEqual([true, []]);
+    novo();
+    await calma();
+    expect(pedidos("instalarAtualizacao")).toEqual([[]]);
   });
 
   it("com_outra_folha_aberta_entretanto_espera_que_se_carregue_outra_vez", async () => {

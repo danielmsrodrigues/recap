@@ -284,7 +284,7 @@ fn o_claude_e_o_das_definicoes_relidas_a_cada_pedido() {
 fn sem_modelo_escolhido_usa_o_sugerido_para_o_pc_e_fixa_o_ao_descarregar() {
     let p = Pasta::nova();
     let sistema = Arc::new(SistemaFingido::default());
-    sistema.memoria.store(8, SeqCst);
+    sistema.memoria.store(4, SeqCst);
     let (d, sv) = servicos_da_app(&p, sistema.clone(), Arc::new(SemCredenciais));
     assert_eq!(sv.modelo(), ModeloWhisper::SmallQ5);
     sistema.gpu.store(true, SeqCst);
@@ -779,9 +779,9 @@ fn com_uma_aula_a_meio_pergunta_antes_de_fechar_e_ela_continua_ao_reabrir() {
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar"));
     std::thread::sleep(Duration::from_millis(2200));
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Fechar);
-    assert_eq!(b.app.fechar(false), false);
+    b.app.fecho_visto();
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar"));
-    assert_eq!(b.app.fechar(true), true);
+    assert_eq!(b.app.fechar(&["aProcessar".into()]), Fecho::Fechar);
     b.app.terminar();
     assert_eq!(b.app.fila_estado(None).unwrap_err().codigo, "fechar");
     assert_eq!(b.servicos.vivos(), 0);
@@ -813,6 +813,12 @@ fn com_trabalho_por_gravar_tambem_pergunta() {
     assert!(b.job_da(&feita.pasta).por_guardar);
     b.app.arranque();
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("porGuardar"));
+    // A pergunta que se leu era a da aula a ser processada: perder o trabalho feito ainda ninguém aceitou.
+    let leu = |m: &str| vec![m.to_string()];
+    assert_eq!(b.app.fechar(&leu("aProcessar")), Fecho::Perguntar("porGuardar"));
+    assert_eq!(b.app.fechar(&leu("porGuardar")), Fecho::Fechar);
+    assert_eq!(b.app.falta_aceitar_para_instalar(&leu("aProcessar")), ["porGuardar"]);
+    assert!(b.app.falta_aceitar_para_instalar(&leu("porGuardar")).is_empty());
 }
 
 // ---------------------------------------------------------------------------

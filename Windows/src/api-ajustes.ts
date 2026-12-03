@@ -30,8 +30,8 @@ export interface ApiAjustes {
   /** Sem `manual` só se procura uma vez por dia, e um erro não se vê: `null`, como se não houvesse nada. */
   procurarAtualizacao(manual: boolean): Promise<Atualizacao | null>;
   descarregarAtualizacao(): Promise<void>;
-  /** Devolve porque é que convém perguntar primeiro, sem fazer nada (ver `Loja.antesDeSair`). Com `sim`, ou sem motivos, instala e o Recap fecha-se. */
-  instalarAtualizacao(sim: boolean): Promise<string[]>;
+  /** Devolve porque é que convém perguntar primeiro, sem fazer nada (ver `Loja.antesDeSair`). Sem motivos, ou só com os `aceites`, instala e o Recap fecha-se. */
+  instalarAtualizacao(aceites: string[]): Promise<string[]>;
 }
 
 export function ajustesTauri(invoke: <T>(comando: string, argumentos?: Record<string, unknown>) => Promise<T>): ApiAjustes {
@@ -55,6 +55,6 @@ export function ajustesTauri(invoke: <T>(comando: string, argumentos?: Record<st
     abrirExportado: (destino, naPasta) => invoke("abrir_exportado", { destino, naPasta }),
     procurarAtualizacao: (manual) => invoke("procurar_atualizacao", { manual }),
     descarregarAtualizacao: () => invoke("descarregar_atualizacao"),
-    instalarAtualizacao: (sim) => invoke("instalar_atualizacao", { sim }),
+    instalarAtualizacao: (aceites) => invoke("instalar_atualizacao", { aceites }),
   };
 }

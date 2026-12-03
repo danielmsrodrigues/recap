@@ -4,6 +4,7 @@
 use super::audio::{sem_prefixo_longo, FonteMediaFoundation};
 use super::pdf::PaginasWindows;
 use crate::sistema::{Abrir, Cores};
+use nucleo::modelos_whisper::memoria_em_gb;
 use nucleo::slides::PaginasPdf;
 use nucleo::transcricao::{ErroAudio, FonteAudio};
 use std::any::Any;
@@ -54,13 +55,12 @@ pub fn memoria_gb() -> u64 {
     let mut kb = 0u64;
     // SAFETY: escreve só no inteiro dado.
     if unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) }.is_ok() && kb > 0 {
-        return kb >> 20;
+        return memoria_em_gb(kb << 10);
     }
     let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: a estrutura diz o seu tamanho, como se pede.
     match unsafe { GlobalMemoryStatusEx(&mut m) } {
-        // Falta-lhe o que o firmware reserva: arredonda-se para cima.
-        Ok(()) => m.ullTotalPhys.div_ceil(1 << 30),
+        Ok(()) => memoria_em_gb(m.ullTotalPhys),
         Err(_) => 0,
     }
 }

@@ -24,7 +24,7 @@ pub type Extra = Map<String, Value>;
 
 /// Datas em UTC, ISO 8601 sem frações (`2026-10-24T14:07:00Z`), que é o que o `.iso8601` do Swift lê.
 /// Na leitura aceita também desvios e frações, vindos de outras ferramentas.
-mod data_iso {
+pub(crate) mod data_iso {
     use super::*;
     use serde::{Deserializer, Serializer};
 

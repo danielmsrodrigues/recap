@@ -645,6 +645,10 @@ impl Claude for ClaudeCode {
             loop {
                 if cancelou() {
                     guarda.matar();
+                    // Com o resultado já cá, a resposta está completa e paga: devolve-se, e quem cancelou decide.
+                    if leitura.resultado.is_some() {
+                        break;
+                    }
                     return Err(ErroClaude::Cancelado);
                 }
                 match linhas.recv_timeout(INTERVALO) {
@@ -713,7 +717,8 @@ impl Claude for ClaudeCode {
             let codigo = match guarda.esperar_saida(Duration::from_secs(5), cancelado) {
                 Saida::Saiu(c) => Some(c),
                 Saida::Morto => None,
-                Saida::Cancelado => return Err(ErroClaude::Cancelado),
+                Saida::Cancelado if leitura.resultado.is_none() => return Err(ErroClaude::Cancelado),
+                Saida::Cancelado => None,
             };
             Ok((leitura, codigo))
         })();
@@ -724,7 +729,7 @@ impl Claude for ClaudeCode {
         while !fio_stderr.is_finished() && Instant::now() < limite {
             thread::sleep(Duration::from_millis(5));
         }
-        if cancelou() {
+        if cancelou() && leitura.resultado.is_none() {
             return Err(ErroClaude::Cancelado);
         }
 

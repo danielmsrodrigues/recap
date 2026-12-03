@@ -135,11 +135,12 @@ pub async fn descarregar_atualizacao(tauri: AppHandle) -> R<()> {
     tauri.state::<Atualizacoes>().descarregar().await
 }
 
-/// Devolve porque é que convém perguntar primeiro, sem fazer nada; com `sim`, ou sem motivos, instala, e o Recap fecha-se.
+/// Devolve porque é que convém perguntar primeiro, sem fazer nada. Sem motivos, ou se já se disse que sim a todos (`aceites`), instala,
+/// e o Recap fecha-se.
 #[tauri::command]
-pub async fn instalar_atualizacao(app: App<'_>, tauri: AppHandle, sim: bool) -> R<Vec<String>> {
+pub async fn instalar_atualizacao(app: App<'_>, tauri: AppHandle, aceites: Vec<String>) -> R<Vec<String>> {
     a_parte(app, move |a| {
-        let motivos = if sim { Vec::new() } else { a.motivos_para_nao_instalar() };
+        let motivos = a.falta_aceitar_para_instalar(&aceites);
         if !motivos.is_empty() {
             return Ok(motivos.into_iter().map(String::from).collect());
         }

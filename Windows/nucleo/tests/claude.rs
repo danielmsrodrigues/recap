@@ -1367,7 +1367,7 @@ fn cancelar_depois_de_o_stdout_fechar_e_o_processo_continuar() {
     });
     let t0 = Instant::now();
     let c = correr_com(&falso(&base.0), &pedido("fecha_stdout"), &cancelado, |_| {});
-    assert_eq!(c.resultado.unwrap_err(), ErroClaude::Cancelado);
+    assert_eq!(c.resultado.unwrap().texto, "Olá mundo", "a resposta já tinha chegado toda");
     assert!(t0.elapsed() < Duration::from_secs(4), "demorou {:?}", t0.elapsed());
     assert!(vazia(&base.0));
 }
@@ -1378,4 +1378,31 @@ fn versao_nao_espera_por_um_descendente_que_segura_o_pipe() {
     let cc = ClaudeCode::nova(PathBuf::from(FALSO)).com_ambiente(vec![os("RECAP_FALSO_NETO", "1")]);
     assert_eq!(cc.versao().as_deref(), Some("9.9.9 (Claude Code falso)"));
     assert!(t0.elapsed() < Duration::from_secs(5), "demorou {:?}", t0.elapsed());
+}
+
+/// Cancela passado um bocado, com a resposta já toda cá e quem a deu ainda sem se despedir.
+fn cancelar_daqui_a_pouco() -> Arc<AtomicBool> {
+    let cancelado = Arc::new(AtomicBool::new(false));
+    let c = cancelado.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1500));
+        c.store(true, Ordering::SeqCst);
+    });
+    cancelado
+}
+
+/// Já está paga: quem cancela (ou fecha a app) decide o que fazer com ela, mas tem de a receber.
+#[test]
+fn cancelar_com_a_resposta_ja_completa_devolve_a() {
+    let base = Pasta::nova();
+    let c = correr_com(&falso(&base.0), &pedido("fica_vivo texto=tudo"), &cancelar_daqui_a_pouco(), |_| {});
+    assert_eq!(c.resultado.unwrap().texto, "tudo");
+    assert!(vazia(&base.0));
+}
+
+#[test]
+fn api_cancelar_com_a_resposta_ja_completa_devolve_a() {
+    let s = servidor(vec![Resp::SseEParado(sse_normal())]);
+    let c = correr_com(&api(&s), &pedido("x"), &cancelar_daqui_a_pouco(), |_| {});
+    assert_eq!(c.resultado.unwrap().texto, "# Aula 1");
 }

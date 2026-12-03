@@ -817,9 +817,12 @@ fn se_a_app_morreu_entre_os_apontamentos_e_o_aula_json_a_copia_dos_antigos_fica(
         let (ficheiro, copia) = (c.ficheiro(), c.pasta.caminho("morreu.json"));
         let (destino, meta_antes) = (copia.clone(), c.pasta.caminho("aula-antes.json"));
         let (de, para) = (aula.join("aula.json"), meta_antes.clone());
-        c.s.claude.a_meio(move |_, _| {
-            fs::copy(&ficheiro, &destino).unwrap();
-            fs::copy(&de, &para).unwrap();
+        // Antes de a resposta chegar (o que se sabe depois está em `os_apontamentos_ja_escritos_reconhecem_se_ao_reabrir`).
+        c.s.claude.a_meio(move |pedido, _| {
+            if !e_revisao(pedido) {
+                fs::copy(&ficheiro, &destino).unwrap();
+                fs::copy(&de, &para).unwrap();
+            }
         });
         let f = c.fila();
         esperar(&f, f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1")), EstadoJob::Concluido);
@@ -888,6 +891,191 @@ fn editar_os_apontamentos_de_um_trabalho_em_pausa_nao_conta_como_gerado() {
     assert!(esperar(&f, id, EstadoJob::Concluido).avisos.is_empty());
     assert!(fs::read_to_string(b.join("apontamentos.md")).unwrap().starts_with("# Aula 2 · Derivadas"));
     assert_eq!(fs::read_to_string(b.join("apontamentos.anterior.md")).unwrap(), "antigos, editados");
+}
+
+// ---------------------------------------------------------------------------
+// Fechar a app com a resposta do Claude já completa
+// ---------------------------------------------------------------------------
+
+/// Uma aula já transcrita, com os apontamentos "antigos", presa na revisão 💡: a resposta principal já chegou toda.
+fn presa_nas_explicacoes(c: &Caso) -> (Fila, Uuid, PathBuf) {
+    let aula = c.aula(1);
+    escrever_transcricao(&aula);
+    escrever(&aula.join("apontamentos.md"), "antigos");
+    c.s.claude.responder(resposta(NOTAS));
+    let portao = Arc::new(Portao::default());
+    let p = portao.clone();
+    c.s.claude.a_meio(move |pedido, cancelado| {
+        if e_revisao(pedido) {
+            p.passar(cancelado);
+        }
+    });
+    let f = c.fila();
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    portao.esperar_chegada();
+    (f, id, aula)
+}
+
+fn ler_notas(aula: &Path, ficheiro: &str) -> String {
+    fs::read_to_string(aula.join(ficheiro)).unwrap()
+}
+
+/// O Claude já escreveu e já se pagou: fechar a app não o perde, e ao abrir só falta guardar.
+#[test]
+fn fechar_durante_as_explicacoes_nao_perde_o_que_o_claude_escreveu() {
+    let c = Caso::novo();
+    let (f, id, aula) = presa_nas_explicacoes(&c);
+    drop(f);
+    assert_eq!(c.guardados(), ["Aula 1 emEspera"]);
+    assert_eq!(ler_notas(&aula, "apontamentos.md"), "antigos");
+    // Mudar de modelo já com a app aberta outra vez não manda pedir outros: ninguém os pediu.
+    c.s.opcoes.lock().unwrap().modelo = "claude-opus-5-5".into();
+    *c.s.sem_claude.lock().unwrap() = Some(ErroClaude::NaoEncontrado);
+    let f = c.fila();
+    f.recuperar();
+    let v = esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+    assert!(ler_notas(&aula, "apontamentos.md").starts_with("# Aula 1 · Derivadas"));
+    assert_eq!(ler_notas(&aula, "apontamentos.anterior.md"), "antigos");
+    assert_eq!(meta(&aula).geracoes.len(), 1);
+    assert!(v.avisos.iter().any(|a| a.contains("sem as explicações 💡")), "{:?}", v.avisos);
+    drop(f);
+    assert_eq!(c.guardada(), json!({"jobs": []}), "o texto não fica no fila.json depois de guardado");
+}
+
+/// Desenhar as páginas de um PDF pode demorar mais do que se espera ao sair: a app acaba com isto a meio.
+#[test]
+fn se_a_espera_ao_fechar_se_esgota_os_apontamentos_estao_no_disco() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever_transcricao(&aula);
+    escrever(&aula.join("apontamentos.md"), "antigos");
+    escrever(&aula.join("slides-professor.pdf"), "%PDF");
+    c.s.claude.responder(resposta(NOTAS));
+    let portao = Arc::new(Portao::default());
+    let p = portao.clone();
+    *c.s.a_desenhar.lock().unwrap() = Some(Box::new(move || assert!(p.passar(&Default::default()))));
+    let f = c.fila();
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    portao.esperar_chegada();
+    let a_sair = std::thread::spawn(move || drop(f));
+    ate("a fila guardar-se ao fechar", || c.guardados() == ["Aula 1 emEspera"]);
+    let copia = c.copia_da_fila("saiu.json");
+    portao.abrir();
+    a_sair.join().unwrap();
+    assert_eq!(ler_notas(&aula, "apontamentos.md"), "antigos");
+
+    let f = c.fila_em(&copia);
+    f.recuperar();
+    let v = esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!((c.s.claude.pedidos_de_notas(), c.s.claude.pedidos.lock().unwrap().len()), (1, 2));
+    assert_eq!(v.avisos, ["Guardaram-se os apontamentos que já estavam feitos."]);
+    assert!(ler_notas(&aula, "apontamentos.md").starts_with("# Aula 1 · Derivadas"));
+    assert_eq!(ler_notas(&aula, "apontamentos.anterior.md"), "antigos");
+}
+
+/// O que mudou com a app fechada (chegou do Mac, editou-se à mão) não se troca sem se perguntar, e os pagos também não se perdem.
+#[test]
+fn apontamentos_que_mudaram_com_a_app_fechada_nao_se_trocam_sozinhos() {
+    let c = Caso::novo();
+    let (f, id, aula) = presa_nas_explicacoes(&c);
+    drop(f);
+    fs::write(aula.join("apontamentos.md"), "editados entretanto").unwrap();
+    let f = c.fila();
+    f.recuperar();
+    let erro = esperar(&f, id, EstadoJob::Falhou).erro.unwrap();
+    assert!(erro.contains("mudaram") && erro.contains("Tentar de novo"), "{erro}");
+    assert_eq!(ler_notas(&aula, "apontamentos.md"), "editados entretanto");
+    assert!(!aula.join("apontamentos.anterior.md").exists());
+    drop(f);
+    let f = c.fila();
+    f.recuperar();
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+    assert!(ler_notas(&aula, "apontamentos.md").starts_with("# Aula 1 · Derivadas"));
+    assert_eq!(ler_notas(&aula, "apontamentos.anterior.md"), "editados entretanto");
+}
+
+/// A app morreu entre o `apontamentos.md` e o `aula.json`: os que lá estão são os nossos, e trocá-los perdia a cópia dos antigos.
+#[test]
+fn os_apontamentos_ja_escritos_reconhecem_se_ao_reabrir() {
+    let c = Caso::novo();
+    let aula = c.aula(1);
+    escrever_transcricao(&aula);
+    escrever(&aula.join("apontamentos.md"), "antigos");
+    nucleo::aula::completar_transcricao(&aula, &transcricao(&aula)).unwrap();
+    c.s.claude.responder(resposta(NOTAS));
+    // Com isto há um aviso a meio da troca, já com os novos no lugar e antes do aula.json: é aí que a app morre.
+    escrever(&aula.join("sobre-aula.md/ocupado"), "uma pasta com este nome");
+    let (ficheiro, copia) = (c.ficheiro(), c.pasta.caminho("morreu.json"));
+    let (de, meta_antes) = (aula.join("aula.json"), c.pasta.caminho("aula-antes.json"));
+    let (para, destino) = (meta_antes.clone(), copia.clone());
+    let fila: Arc<Mutex<Weak<Fila>>> = Arc::default();
+    let da_fila = fila.clone();
+    let f = Arc::new(Fila::nova(c.ficheiro(), c.s.clone(), Box::new(move || {
+        let Some(f) = da_fila.lock().unwrap().upgrade() else { return };
+        if !destino.exists() && f.estado().iter().any(|j| j.avisos.iter().any(|a| a.contains("ficaram guardados"))) {
+            fs::copy(&ficheiro, &destino).unwrap();
+            fs::copy(&de, &para).unwrap();
+        }
+    })));
+    *fila.lock().unwrap() = Arc::downgrade(&f);
+    let id = f.juntar(Job::so_apontamentos(aula.clone(), "Aula 1"));
+    esperar(&f, id, EstadoJob::Concluido);
+    drop(f);
+    fs::copy(&meta_antes, aula.join("aula.json")).unwrap();
+    assert!(meta(&aula).geracoes.is_empty());
+
+    let f = c.fila_em(&copia);
+    f.recuperar();
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+    assert!(ler_notas(&aula, "apontamentos.md").starts_with("# Aula 1 · Derivadas"));
+    assert_eq!(ler_notas(&aula, "apontamentos.anterior.md"), "antigos");
+}
+
+/// Quem cancela não quer o que o Claude escreveu: pedir outra vez gera de novo, e ao reabrir não há nada na fila.
+#[test]
+fn cancelar_durante_as_explicacoes_deita_fora_o_que_chegou() {
+    let c = Caso::novo();
+    let (f, id, aula) = presa_nas_explicacoes(&c);
+    f.cancelar(id);
+    assert_eq!(c.guardada(), json!({"jobs": []}));
+    ate("o trabalho parar", || c.s.acordado() == 0);
+    c.s.claude.a_meio(|_, _| ());
+    c.s.claude.responder(resposta("# novas\n\nX"));
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 2);
+    assert!(ler_notas(&aula, "apontamentos.md").starts_with("# Aula 1 · Novas"));
+}
+
+/// Se nem o `fila.json` se consegue gravar, fechar perde-os mesmo, e a app tem de o saber.
+#[test]
+fn sem_se_gravar_a_fila_fechar_perde_os_apontamentos_por_guardar() {
+    let c = Caso::novo();
+    escrever(&c.pasta.caminho("Recap"), "um ficheiro no lugar da pasta");
+    let (f, id, _) = com_apontamentos_por_guardar(&c);
+    let v = vista(&f, id);
+    assert!(v.por_guardar && v.perde_se_ao_fechar && v.erro.unwrap().contains("Recap aberto"));
+}
+
+/// Os que o disco não deixou guardar também continuam lá depois de fechar, e só se volta a tentar a pedido.
+#[test]
+fn os_apontamentos_que_nao_se_guardaram_sobrevivem_a_fechar_a_app() {
+    let c = Caso::novo();
+    let (f, id, aula) = com_apontamentos_por_guardar(&c);
+    let v = vista(&f, id);
+    assert!(v.por_guardar && !v.perde_se_ao_fechar && !v.erro.unwrap().contains("Recap aberto"));
+    drop(f);
+    let f = c.fila();
+    f.recuperar();
+    assert_eq!(vista(&f, id).estado, EstadoJob::Falhou);
+    f.repetir(id);
+    esperar(&f, id, EstadoJob::Concluido);
+    assert_eq!(c.s.claude.pedidos_de_notas(), 1);
+    assert_eq!(ler_notas(&aula, "apontamentos.anterior.md"), "antigos");
 }
 
 // ---------------------------------------------------------------------------

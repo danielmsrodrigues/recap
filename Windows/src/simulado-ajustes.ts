@@ -11,7 +11,7 @@ import type { Aula, Cadeira, Job, Preparacao } from "./tipos";
 export interface AjustesSimulados {
   /** A chave como ficou no Gestor de Credenciais. */
   chaveGuardada(): string | null;
-  /** O que o Recap responde ao mandar instalar uma versão nova sem `sim`. */
+  /** O que o Recap responde ao mandar instalar uma versão nova, enquanto não se disser que sim a isto. */
   motivosParaNaoInstalar(motivos: string[]): void;
   /** A próxima janela de guardar fecha-se sem se escolher nada. */
   desistirDeGuardar(): void;
@@ -49,7 +49,7 @@ export function ajustesSimulados(p: Pecas) {
   const modelo = (id: string, nome: string, bytes: number, descricao: string, x: Partial<Modelo>): Modelo => ({
     id, nome, bytes, descricao, escolhido: false, sugerido: false, descarregado: false, progresso: null, jaTransferidos: 0, pelaFila: false, erro: null, ...x,
   });
-  const turbo = modelo("ggml-large-v3-turbo-q5_0.bin", "Large v3 Turbo", p.preparacao.modelo.bytes, "O mais preciso. Pede uma placa gráfica ou 16 GB de memória.", { escolhido: true, sugerido: true });
+  const turbo = modelo("ggml-large-v3-turbo-q5_0.bin", "Large v3 Turbo", p.preparacao.modelo.bytes, "O mais preciso. Pede uma placa gráfica ou 8 GB de memória.", { escolhido: true, sugerido: true });
   const small = modelo("ggml-small-q5_1.bin", "Small", 190_085_487, "Mais leve e com mais erros. Para PCs com pouca memória e sem placa gráfica.", {});
   const d: Definicoes = {
     pasta: p.raiz, pastaPorDefeito: p.raiz, usaAPorDefeito: true, motor: chave ? "api" : "claudeCode", caminhoClaude: "", claudeEncontrado: null, modeloClaude: "claude-sonnet-5-5",
@@ -148,7 +148,7 @@ export function ajustesSimulados(p: Pecas) {
         if (falhasDaAtualizacao-- > 0) throw { codigo: "atualizacao", mensagem: "O ficheiro que chegou não é o que foi publicado, por isso não se instalou nada. Tenta outra vez mais tarde." };
       }),
     // A app a sério acabava aqui.
-    instalarAtualizacao: (sim) => p.pedido("instalarAtualizacao", sim, () => (sim ? [] : motivos)),
+    instalarAtualizacao: (aceites) => p.pedido("instalarAtualizacao", aceites, () => (motivos.every((m) => aceites.includes(m)) ? [] : motivos)),
     abrirExportado: (destino, naPasta) => p.pedido("abrirExportado", { destino, naPasta }, () => undefined),
   };
 

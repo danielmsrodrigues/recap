@@ -92,6 +92,8 @@ pub struct ServicosFingidos {
     /// Porque é que o motor abre no processador (`None` = há placa gráfica).
     pub sem_gpu: Mutex<Option<String>>,
     pub relogio: AtomicU64,
+    /// Corre a meio de cada página de PDF que se desenha.
+    pub a_desenhar: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Quantas vezes a fila viu as horas.
     pub horas_vistas: AtomicUsize,
 }
@@ -110,6 +112,7 @@ impl ServicosFingidos {
             descarga: Mutex::default(),
             sem_gpu: Mutex::default(),
             relogio: AtomicU64::new(0),
+            a_desenhar: Mutex::default(),
             horas_vistas: AtomicUsize::new(0),
         })
     }
@@ -205,6 +208,9 @@ impl PaginasPdf for ServicosFingidos {
         Ok(1)
     }
     fn imagem(&self, _: &Path, _: u32, _: u32) -> Result<Vec<u8>, String> {
+        if let Some(f) = self.a_desenhar.lock().unwrap().as_ref() {
+            f();
+        }
         Ok(vec![1])
     }
 }

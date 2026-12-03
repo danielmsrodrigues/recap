@@ -47,6 +47,6 @@ export function folhaAtualizacao(loja: Loja, f: FolhaAtualizacao, parada: boolea
       f.fase !== "parada" && h("div", { chave: "progresso" }, h("p", { role: "status" }, aInstalar ? "O Recap vai fechar-se para instalar…" : "A descarregar…"), barraDeProgresso("Atualização", null)),
       f.erro && h("p", { classe: "mensagem mal", role: "alert", chave: "erro" }, icone("erro"), h("span", {}, f.erro)),
     ],
-    pe: [botao("Agora não", { inativo: aInstalar, ao: fechar }), botao("Instalar e reabrir", { tipo: "principal", inativo: f.fase !== "parada", ao: () => void instalar(loja), props: { "data-foco": true } })],
+    pe: [botao("Agora não", { inativo: aInstalar, ao: fechar }), botao("Instalar e reabrir", { tipo: "principal", inativo: f.fase !== "parada", ao: () => void instalar(loja, f), props: { "data-foco": true } })],
   });
 }

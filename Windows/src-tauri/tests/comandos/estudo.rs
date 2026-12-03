@@ -355,6 +355,11 @@ fn com_uma_aula_a_processar_e_uma_resposta_a_meio_o_fecho_diz_as_duas() {
     b.app.fecho_visto();
     perguntar(&b, &a, "Porquê?").unwrap();
     assert_eq!(b.app.pedido_de_fecho(), Fecho::Perguntar("aProcessar+aEstudar"));
+    // Só se fecha com os dois aceites; um a mais, que já passou, não estorva.
+    let leu = |m: &[&str]| m.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+    assert_eq!(b.app.fechar(&leu(&["aProcessar"])), Fecho::Perguntar("aProcessar+aEstudar"));
+    assert_eq!(b.app.fechar(&leu(&["aProcessar", "aEstudar", "aEditar"])), Fecho::Fechar);
+    assert_eq!(b.app.falta_aceitar_para_instalar(&leu(&["aEstudar"])), ["aProcessar", "aEstudar"]);
 }
 
 // ---------------------------------------------------------------------------

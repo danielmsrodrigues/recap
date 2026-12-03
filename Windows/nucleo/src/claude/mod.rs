@@ -154,7 +154,7 @@ pub enum Evento {
 
 pub trait Claude: Send + Sync {
     /// Gera a resposta. `ao_receber` corre nesta thread. Com `cancelado` a `true` pára o mais depressa possível
-    /// (mata o processo ou larga a ligação) e devolve `ErroClaude::Cancelado`.
+    /// (mata o processo ou larga a ligação) e devolve `ErroClaude::Cancelado`, a não ser que a resposta já tenha chegado toda.
     fn gerar(&self, p: &Pedido, ao_receber: &dyn Fn(Evento), cancelado: &AtomicBool) -> Result<Resposta, ErroClaude>;
 }
 

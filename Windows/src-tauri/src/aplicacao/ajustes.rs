@@ -45,7 +45,7 @@ fn opcoes(lista: &[(&str, &str)]) -> Vec<OpcaoDto> {
 
 fn descricao(m: ModeloWhisper) -> &'static str {
     match m {
-        ModeloWhisper::TurboQ5 => "O mais preciso. Pede uma placa gráfica ou 16 GB de memória.",
+        ModeloWhisper::TurboQ5 => "O mais preciso. Pede uma placa gráfica ou 8 GB de memória.",
         ModeloWhisper::SmallQ5 => "Mais leve e com mais erros. Para PCs com pouca memória e sem placa gráfica.",
     }
 }

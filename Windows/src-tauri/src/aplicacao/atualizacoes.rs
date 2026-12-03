@@ -28,13 +28,23 @@ impl Aplicacao {
     /// outro motivo, a página já grava o que se está a editar antes de perguntar.
     pub fn motivos_para_nao_instalar(&self) -> Vec<&'static str> {
         let jobs = self.com_fila(|f| f.estado()).unwrap_or_default();
-        let mut motivos: Vec<_> = motivo_para_nao_instalar(jobs.iter().map(|j| (j.estado, j.por_guardar))).into_iter().collect();
+        let mut motivos: Vec<_> = motivo_para_nao_instalar(jobs.iter().map(|j| (j.estado, j.perde_se_ao_fechar))).into_iter().collect();
         motivos.extend(self.estudo.motivo_para_nao_fechar());
         if self.exportacoes.a_fazer_um_pdf() {
             motivos.push("aExportar");
         }
         if motivos.is_empty() && self.a_editar.load(SeqCst) {
             motivos.push("aEditar");
+        }
+        motivos
+    }
+
+    /// Porque é que ainda não se instala, depois de a pessoa dizer que sim aos `aceites`: só o que ela leu conta. Se apareceu outro
+    /// motivo, vêm todos.
+    pub fn falta_aceitar_para_instalar(&self, aceites: &[String]) -> Vec<&'static str> {
+        let motivos = self.motivos_para_nao_instalar();
+        if motivos.iter().all(|m| aceite(m, aceites)) {
+            return Vec::new();
         }
         motivos
     }

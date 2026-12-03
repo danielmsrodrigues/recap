@@ -1,6 +1,7 @@
 //! As atualizações, do lado que não fala com a rede: de quanto em quanto tempo se procura, e o que se diz antes de fechar o Recap.
 
 use super::*;
+use nucleo::fila::Fila;
 
 #[test]
 fn ao_abrir_so_se_procura_uma_vez_por_dia() {
@@ -74,6 +75,33 @@ fn uma_atualizacao_que_nao_ficou_instalada_diz_se_ao_reabrir_e_so_uma_vez() {
     fs::write(b.pasta.caminho("Recap/definicoes.json"), r#"{"aAtualizarDe": "0.0.1"}"#).unwrap();
     let outro = banco_em(&b);
     assert!(outro.arranque().avisos.is_empty());
+}
+
+/// A mesma saída de sempre, e a que o instalador usa: com os apontamentos já escritos pelo Claude, não se perdem nem se voltam a pagar.
+#[test]
+fn sair_para_instalar_com_os_apontamentos_por_guardar_nao_os_perde() {
+    let b = banco();
+    b.app.arranque();
+    let aula = b.aula("Álgebra", "2026-10-01_Aula 1", "Aula 1", dia(2026, 10, 1));
+    com_transcricao(&aula);
+    b.servicos.claude.responder(comum::claude_fingido::resposta("# matrizes\n\nX"));
+    let portao = Arc::new(comum::servicos_fingidos::Portao::default());
+    let p = portao.clone();
+    b.servicos.claude.a_meio(move |pedido, cancelado| {
+        if comum::claude_fingido::e_revisao(pedido) {
+            p.passar(cancelado);
+        }
+    });
+    b.app.gerar_apontamentos(&s(&aula)).unwrap();
+    portao.esperar_chegada();
+    // Já não há nada a perder: a pergunta é a de uma aula a meio.
+    assert_eq!(b.app.motivos_para_nao_instalar(), ["aProcessar"]);
+    b.app.terminar();
+    assert!(!aula.join("apontamentos.md").exists());
+    let outra = Fila::nova(b.pasta.caminho("Recap/fila.json"), b.servicos.clone(), Box::new(|| {}));
+    outra.recuperar();
+    ate("guardarem-se", || aula.join("apontamentos.md").exists());
+    assert_eq!(b.servicos.claude.pedidos_de_notas(), 1);
 }
 
 /// O Recap aberto outra vez com as mesmas definições.

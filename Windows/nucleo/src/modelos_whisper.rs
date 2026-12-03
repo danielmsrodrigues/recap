@@ -70,9 +70,14 @@ impl ModeloWhisper {
     }
 }
 
-/// O modelo a propor num computador: o Turbo se há placa gráfica ou 16 GB de memória, senão o Small.
+/// A memória em GB. Um PC de 8 GB diz ter um pouco menos (o firmware reserva parte dela), e conta como 8.
+pub fn memoria_em_gb(bytes: u64) -> u64 {
+    bytes.div_ceil(1 << 30)
+}
+
+/// O modelo a propor num computador: o Turbo se há placa gráfica ou 8 GB de memória, senão o Small.
 pub fn sugerido(ram_gb: u64, tem_gpu: bool) -> ModeloWhisper {
-    if tem_gpu || ram_gb >= 16 {
+    if tem_gpu || ram_gb >= 8 {
         ModeloWhisper::TurboQ5
     } else {
         ModeloWhisper::SmallQ5

@@ -2,17 +2,20 @@
 
 import { fazer, fecharDefinicoes } from "./ajustes";
 import { erroUi } from "./api";
-import type { Loja } from "./estado";
+import type { Folha, Loja } from "./estado";
 import type { Atualizacao } from "./tipos-ajustes";
 
 export interface FolhaAtualizacao {
   tipo: "atualizacao";
+  /** Muda de cada vez que a folha se abre: o que se começou numa que já se fechou não instala nada, nem mexe na seguinte. */
+  vez: symbol;
   atualizacao: Atualizacao;
   fase: "parada" | "aDescarregar" | "aInstalar";
   erro: string | null;
 }
 
-const mudar = (loja: Loja, m: Partial<FolhaAtualizacao>) => loja.mudarFolha("atualizacao", m);
+const desta = (vez: symbol) => (f: Folha | undefined): f is FolhaAtualizacao => f?.tipo === "atualizacao" && f.vez === vez;
+const mudar = (loja: Loja, vez: symbol, m: Partial<FolhaAtualizacao>) => loja.mudar({ folhas: loja.e.folhas.map((f) => (desta(vez)(f) ? { ...f, ...m } : f)) });
 
 /** Sem rede não se diz nada: ninguém pediu isto. O Recap só procura uma vez por dia. */
 export async function procurarAoAbrir(loja: Loja): Promise<void> {
@@ -33,32 +36,33 @@ export async function abrirAtualizacao(loja: Loja): Promise<void> {
   if (!atualizacao) return;
   // Instalar fecha o Recap: o que se estava a escrever nas definições grava-se primeiro.
   if (loja.e.folhas.some((f) => f.tipo === "definicoes")) await fecharDefinicoes(loja);
-  if (!loja.e.folhas.length) loja.abrirFolha({ tipo: "atualizacao", atualizacao, fase: "parada", erro: null });
+  if (!loja.e.folhas.length) loja.abrirFolha({ tipo: "atualizacao", vez: Symbol(), atualizacao, fase: "parada", erro: null });
 }
 
-export async function instalar(loja: Loja): Promise<void> {
-  mudar(loja, { fase: "aDescarregar", erro: null });
+export async function instalar(loja: Loja, { vez }: FolhaAtualizacao): Promise<void> {
+  mudar(loja, vez, { fase: "aDescarregar", erro: null });
   try {
     await loja.api.descarregarAtualizacao();
     // Entretanto desistiu-se, ou abriu-se outra coisa por cima: só se instala com esta folha à vista.
-    if (loja.e.folhas.at(-1)?.tipo !== "atualizacao") return mudar(loja, { fase: "parada" });
-    await passarAoInstalador(loja, false);
+    if (!desta(vez)(loja.e.folhas.at(-1))) return mudar(loja, vez, { fase: "parada" });
+    await passarAoInstalador(loja, vez, []);
   } catch (e) {
-    mudar(loja, { fase: "parada", erro: erroUi(e).mensagem });
+    mudar(loja, vez, { fase: "parada", erro: erroUi(e).mensagem });
   }
 }
 
-async function passarAoInstalador(loja: Loja, sim: boolean): Promise<void> {
-  mudar(loja, { fase: "aInstalar", erro: null });
-  const motivos = await loja.api.instalarAtualizacao(sim);
+/** `aceites`: os motivos a que a pessoa já disse que sim. Se entretanto há outro, pergunta-se outra vez. */
+async function passarAoInstalador(loja: Loja, vez: symbol, aceites: string[]): Promise<void> {
+  mudar(loja, vez, { fase: "aInstalar", erro: null });
+  const motivos = await loja.api.instalarAtualizacao(aceites);
   // Sem motivos, o Recap está a fechar-se.
   if (!motivos.length) return;
-  mudar(loja, { fase: "parada" });
+  mudar(loja, vez, { fase: "parada" });
   await loja.antesDeSair(motivos, {
     sim: "Instalar agora",
     perde: "Instalar e perder",
-    responder: (ja) => {
-      if (ja) void passarAoInstalador(loja, true).catch((e) => mudar(loja, { fase: "parada", erro: erroUi(e).mensagem }));
+    responder: (ja, lidos) => {
+      if (ja) void passarAoInstalador(loja, vez, lidos).catch((e) => mudar(loja, vez, { fase: "parada", erro: erroUi(e).mensagem }));
     },
   });
 }

@@ -16,7 +16,7 @@ export function transcricao(loja: Loja, aula: Aula, aberta: AulaAberta, job: Job
   if (job && ativo(job)) return vazio("onda", "Ainda sem transcrição", h("p", {}, "A transcrição aparece aqui quando estiver pronta."));
   return vazio(
     "onda", "Ainda sem transcrição", h("p", {}, "Esta aula ainda não foi transcrita."),
-    aberta.video?.existe && !job && botao("Transcrever", { tipo: "principal", ao: () => void loja.tentar(() => loja.api.transcrever(aula.pasta, true)) }),
+    aberta.video?.existe && !job && botao("Transcrever", { tipo: "principal", ao: () => loja.transcrever(aula) }),
   );
 }
 

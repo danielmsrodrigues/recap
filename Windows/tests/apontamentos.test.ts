@@ -929,6 +929,21 @@ describe("fechar o Recap a editar", () => {
     expect(api.notasDe("Derivadas")).toContain("x");
     expect(tituloDaFolha()).toBe("Há uma aula a ser processada");
   });
+
+  it("se_nao_consegue_gravar_a_pergunta_diz_tambem_o_resto_que_se_perde", async () => {
+    await abrir("a-transcrever");
+    await carregar("Editar");
+    api.falharSempre("guardarApontamentos", DISCO_CHEIO);
+    await escrever("x");
+    api.motivoParaNaoFechar("porGuardar");
+    api.pedirFecho("porGuardar");
+    await calma();
+    expect(tituloDaFolha()).toBe("O que escreveste não ficou guardado");
+    expect(texto(folha())).toContain("O Recap acabou uma aula");
+    await carregar("Fechar e perder", folha()!);
+    // Uma pergunta chega: leu-se tudo.
+    expect([folha(), api.fechou()]).toEqual([null, true]);
+  });
 });
 
 describe("instalar uma versão nova a editar", () => {
@@ -945,11 +960,11 @@ describe("instalar uma versão nova a editar", () => {
     await escrever("à última hora");
     const soltar = api.adiar("guardarApontamentos");
     await instalar();
-    expect(pedidos()).toEqual([false]);
+    expect(pedidos()).toEqual([[]]);
     soltar();
     await calma();
     expect(api.notasDe("Derivadas")).toContain("à última hora");
-    expect([pedidos(), api.chamadas.some((c) => c.nome === "fechar")]).toEqual([[false, true], false]);
+    expect([pedidos(), api.chamadas.some((c) => c.nome === "fechar")]).toEqual([[[], ["aEditar"]], false]);
   });
 
   it("se_nao_consegue_gravar_pergunta_e_ficar_nao_perde_nada", async () => {
@@ -963,7 +978,7 @@ describe("instalar uma versão nova a editar", () => {
     expect(texto(pergunta)).toContain("O que escreveste não ficou guardado");
     expect(botao("Instalar e perder", pergunta)).toBeTruthy();
     await carregar("Ficar aqui", pergunta);
-    expect([pedidos(), aEditar()]).toEqual([[false], true]);
+    expect([pedidos(), aEditar()]).toEqual([[[]], true]);
   });
 });
 

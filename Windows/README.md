@@ -22,6 +22,11 @@ No PC de quem a usa:
 
 Desinstalar tira o programa e deixa o resto.
 
+Duas coisas que convém saber:
+
+- Se uma atualização ficar a meio (faltou a luz, por exemplo) e o Recap não abrir, descarrega o instalador e corre-o outra vez. As aulas não são tocadas.
+- De um vídeo com várias faixas de som, só se lê a primeira.
+
 ## Desenvolver
 
 Precisa do Node 22 e do Rust estável. Os comandos correm nesta pasta.
@@ -80,7 +85,7 @@ Publica-se a partir do Mac que tem a chave, com `gh` autenticado. As versões fi
    node scripts/publicar.mjs --notas notas.txt --publicar
    ```
 
-O script recusa uma corrida que não seja do commit onde estás, uma versão já publicada ou mais antiga do que a última, e um instalador assinado com outra chave. Se falhar a meio de publicar, pode ficar um rascunho no GitHub: apaga-o antes de tentar outra vez.
+O script recusa uma corrida que não seja de um push (as pedidas à mão podem não trazer o motor da placa gráfica) ou que não seja do commit onde estás, uma versão já publicada ou mais antiga do que a última, e um instalador assinado com outra chave. Se falhar a meio de publicar, pode ficar um rascunho no GitHub: apaga-o antes de tentar outra vez.
 
 Os Recap instalados procuram uma versão nova uma vez por dia, ao abrir, e só a instalam quando a pessoa carrega no botão.
 

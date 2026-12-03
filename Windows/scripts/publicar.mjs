@@ -58,11 +58,12 @@ export async function publicar({ notas, corrida, publicar: aSerio = false }, f) 
   if (!chavePublica.trim()) falhar(`A pubkey de ${CONFIG} está vazia: uma versão publicada assim nunca mais se atualizava. Ver "Antes da primeira versão" no README.`);
   if (!f.chaveExiste(CHAVE)) falhar(`Falta a chave privada em ~/.tauri/recap-windows.key.`);
 
-  const campos = "databaseId,headSha,status,conclusion,workflowName,url";
+  const campos = "databaseId,event,headSha,status,conclusion,workflowName,url";
   const r = corrida
     ? JSON.parse(f.gh("run", "view", String(corrida), "-R", REPO_DO_CODIGO, "--json", campos))
-    : (JSON.parse(f.gh("run", "list", "-R", REPO_DO_CODIGO, "--workflow", "windows.yml", "--commit", commit, "--limit", "1", "--json", campos))[0] ?? falhar(`Não há nenhuma corrida do workflow Windows para o commit ${commit.slice(0, 7)}.`));
+    : (JSON.parse(f.gh("run", "list", "-R", REPO_DO_CODIGO, "--workflow", "windows.yml", "--commit", commit, "--event", "push", "--limit", "1", "--json", campos))[0] ?? falhar(`Não há nenhuma corrida do workflow Windows, feita por um push, para o commit ${commit.slice(0, 7)}.`));
   if (r.workflowName !== "Windows") falhar(`A corrida ${r.databaseId} é do workflow "${r.workflowName}", e não do Windows.`);
+  if (r.event !== "push") falhar(`A corrida ${r.databaseId} foi pedida à mão (${r.event}): o instalador dela pode não trazer o motor da placa gráfica. Só se publica o de um push.`);
   if (r.headSha !== commit) falhar(`A corrida ${r.databaseId} é do commit ${r.headSha.slice(0, 7)} e aqui está o ${commit.slice(0, 7)}. Muda para esse commit, ou espera pela corrida deste.`);
   if (r.status !== "completed" || r.conclusion !== "success") falhar(`A corrida ${r.databaseId} não acabou bem (${r.conclusion || r.status}): ${r.url}`);
   f.dizer(`Corrida ${r.databaseId} verde, do commit ${commit.slice(0, 7)}.`);

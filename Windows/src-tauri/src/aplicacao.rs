@@ -205,7 +205,17 @@ impl Aplicacao {
         if !self.pagina_pronta.load(SeqCst) {
             return Fecho::Fechar;
         }
-        let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.por_guardar))));
+        let Some(motivo) = self.motivo_para_nao_fechar() else { return Fecho::Fechar };
+        let mut pedido = trancar(&self.fecho_por_ver);
+        if pedido.is_some_and(|p| p.elapsed() >= PACIENCIA) {
+            return Fecho::Fechar;
+        }
+        pedido.get_or_insert_with(Instant::now);
+        Fecho::Perguntar(motivo)
+    }
+
+    fn motivo_para_nao_fechar(&self) -> Option<&'static str> {
+        let motivo = self.com_fila(|f| f.estado()).ok().and_then(|jobs| motivo_de(jobs.iter().map(|j| (j.estado, j.perde_se_ao_fechar))));
         // Os dois, se forem dois: uma aula continua quando se voltar a abrir, mas a resposta perde-se, e tem de se dizer.
         let motivo = match (motivo, self.estudo.motivo_para_nao_fechar()) {
             (Some("aProcessar"), Some("aEstudar")) => Some("aProcessar+aEstudar"),
@@ -215,14 +225,7 @@ impl Aplicacao {
             (m, e) => m.or(e),
         };
         // A página grava primeiro o que falta e só depois responde, ou pergunta.
-        let motivo = motivo.or(self.a_editar.load(SeqCst).then_some("aEditar"));
-        let Some(motivo) = motivo else { return Fecho::Fechar };
-        let mut pedido = trancar(&self.fecho_por_ver);
-        if pedido.is_some_and(|p| p.elapsed() >= PACIENCIA) {
-            return Fecho::Fechar;
-        }
-        pedido.get_or_insert_with(Instant::now);
-        Fecho::Perguntar(motivo)
+        motivo.or(self.a_editar.load(SeqCst).then_some("aEditar"))
     }
 
     pub fn a_editar(&self, sim: bool) {
@@ -234,10 +237,13 @@ impl Aplicacao {
         *trancar(&self.fecho_por_ver) = None;
     }
 
-    /// O que a pessoa respondeu. `true`: é para fechar.
-    pub fn fechar(&self, sim: bool) -> bool {
+    /// A pessoa quer fechar, pelos motivos que leu. Se entretanto há outro, pergunta-se esse.
+    pub fn fechar(&self, aceites: &[String]) -> Fecho {
         self.fecho_visto();
-        sim
+        match self.motivo_para_nao_fechar() {
+            Some(m) if !m.split('+').all(|m| aceite(m, aceites)) => Fecho::Perguntar(m),
+            _ => Fecho::Fechar,
+        }
     }
 
     /// Ao sair: larga a fila, que guarda o trabalho a meio e para o motor e o Claude (até 5 s). É a primeira coisa: nada
@@ -872,7 +878,12 @@ fn passar_avisos(sinais: Receiver<()>, app: Weak<Aplicacao>, avisar: &(dyn Fn(Av
     }
 }
 
-/// Porque é que se deve perguntar antes de fechar, se for caso disso, pelo estado de cada trabalho e se tem o que guardar.
+/// A pessoa já disse que sim a este motivo. Quem leu que a aula a ser processada continua depois sabe o mesmo das que esperam.
+fn aceite(motivo: &str, aceites: &[String]) -> bool {
+    aceites.iter().any(|a| a == motivo || (a == "aProcessar" && motivo == "emEspera"))
+}
+
+/// Porque é que se deve perguntar antes de fechar, se for caso disso, pelo estado de cada trabalho e se fechar perde o que ele fez.
 pub fn motivo_de(jobs: impl Iterator<Item = (EstadoJob, bool)>) -> Option<&'static str> {
     let mut motivo = None;
     for (estado, por_guardar) in jobs {

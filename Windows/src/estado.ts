@@ -57,11 +57,11 @@ export interface FolhaConfirmar {
   fecho?: string;
 }
 
-/** Uma maneira de sair do Recap: o que dizem os botões, e o que se faz com a resposta. */
+/** Uma maneira de sair do Recap: o que dizem os botões, e o que se faz com a resposta. `aceites`: os motivos a que ela responde. */
 export interface Saida {
   sim: string;
   perde: string;
-  responder: (sim: boolean) => void;
+  responder: (sim: boolean, aceites: string[]) => void;
 }
 
 export type Folha = FolhaImportar | FolhaConfirmar | FolhaDefinicoes | FolhaCadeira | FolhaAtualizacao | { tipo: "preparar"; aVerificar: boolean; copia: { texto: string; ok: boolean } | null };
@@ -659,7 +659,7 @@ export class Loja {
     });
   }
 
-  private perguntarSePerde(edicao: Edicao, sim: string, aoSim: () => void, fecho?: { motivo: string; aoNao: () => void }): void {
+  private perguntarSePerde(edicao: Edicao, sim: string, aoSim: () => void, fecho?: { motivo: string; tambem: string[]; aoNao: () => void }): void {
     const { erro, aDescartar } = edicao.estado;
     const pergunta: FolhaConfirmar = {
       tipo: "confirmar",
@@ -669,6 +669,7 @@ export class Loja {
         aDescartar
           ? "Se saíres agora, os apontamentos ficam com o que se gravou durante esta edição. Se ficares, o Recap continua a tentar repor os que estavam."
           : "Se saíres agora, perdes o que falta guardar. Se ficares, o Recap continua a tentar.",
+        ...(fecho?.tambem ?? []),
       ],
       sim: aDescartar ? sim.replace("perder", "deixar assim") : sim,
       nao: "Ficar aqui",
@@ -722,16 +723,30 @@ export class Loja {
 
   /** `porque`: o que dizer primeiro, se foi o Recap a propô-lo. */
   gerar(aula: Aula, porque?: string): void {
-    const { aberta } = this.e;
-    if (this.edicao) return;
     const fazer = () => {
       // É lá que o texto aparece.
       this.mudar({ separador: "apontamentos" });
       void this.tentar(() => this.api.gerarApontamentos(aula.pasta));
     };
+    this.confirmarGerar(aula, fazer, { porque });
+  }
+
+  /** Uma aula com vídeo e sem transcrição. Os apontamentos seguem a última escolha ao importar; se os do Mac não se podem refazer aqui, ficam. */
+  transcrever(aula: Aula): void {
+    const gerar = lembrar.ler("gerarApontamentos") !== "nao" && this.e.aberta?.gerar.pode !== false;
+    const fazer = () => void this.tentar(() => this.api.transcrever(aula.pasta, gerar));
+    if (gerar) this.confirmarGerar(aula, fazer, { aTranscrever: true });
+    else fazer();
+  }
+
+  /** Só pergunta se se troca ou se perde alguma coisa. */
+  private confirmarGerar(aula: Aula, fazer: () => void, { porque, aTranscrever }: { porque?: string; aTranscrever?: boolean }): void {
+    const { aberta } = this.e;
+    if (this.edicao) return;
     const paragrafos: string[] = porque ? [porque] : [];
     if (aula.temApontamentos) {
-      paragrafos.push("Os apontamentos atuais são substituídos e ficam guardados em apontamentos.anterior.md. A transcrição e os slides são reutilizados.");
+      const reutiliza = aTranscrever ? "A aula transcreve-se primeiro." : "A transcrição e os slides são reutilizados.";
+      paragrafos.push(`Os apontamentos atuais são substituídos e ficam guardados em apontamentos.anterior.md. ${reutiliza}`);
       if (aberta?.edicoesManuais) paragrafos.push("Atenção: fizeste alterações à mão depois da última geração.");
     }
     if (aberta?.gerar.aviso) paragrafos.push(aberta.gerar.aviso);
@@ -740,7 +755,7 @@ export class Loja {
       tipo: "confirmar",
       titulo: aula.temApontamentos ? "Gerar de novo os apontamentos?" : "Gerar os apontamentos sem o guia?",
       paragrafos,
-      sim: aula.temApontamentos ? "Gerar de novo" : "Gerar apontamentos",
+      sim: aTranscrever ? `Transcrever e gerar${aula.temApontamentos ? " de novo" : ""}` : aula.temApontamentos ? "Gerar de novo" : "Gerar apontamentos",
       nao: "Cancelar",
       aoSim: fazer,
     });
@@ -838,14 +853,21 @@ export class Loja {
   }
 
   private perguntarSeFecha(motivo: MotivoFecho): Promise<void> {
-    return this.antesDeSair(motivo.split("+"), { sim: "Fechar o Recap", perde: "Fechar e perder", responder: (sim) => void this.tentar(() => this.api.fechar(sim)) });
+    const responder = (sim: boolean, aceites: string[]) =>
+      void this.tentar(async () => {
+        const outro = await this.api.fechar(sim, aceites);
+        if (outro) await this.perguntarSeFecha(outro);
+      });
+    return this.antesDeSair(motivo.split("+"), { sim: "Fechar o Recap", perde: "Fechar e perder", responder });
   }
 
   /** Grava o que se está a editar e, se ainda houver porquê, pergunta antes de o Recap se fechar. "aEditar" sozinho é só gravar. */
   async antesDeSair(motivos: string[], s: Saida): Promise<void> {
     const motivo = motivos.join("+");
-    const responder = (sim: boolean) => () => s.responder(sim);
+    const ditos = motivos.filter((m) => m !== "aEditar").map((m) => AO_FECHAR[m as keyof typeof AO_FECHAR]);
     const { edicao } = this;
+    // "aEditar" vai sempre: ou ficou gravado, ou a pergunta diz que se perde.
+    const responder = (sim: boolean) => () => s.responder(sim, [...new Set([...motivos, ...(edicao ? ["aEditar"] : [])])]);
     if (edicao) {
       // O Recap fica a saber que a página está a tratar do assunto.
       void this.tentar(() => this.api.fechoVisto());
@@ -855,7 +877,7 @@ export class Loja {
       // Se é só isto que falta, a edição acaba: não se escreve mais nada enquanto a janela fecha.
       const guardado = motivo === "aEditar" ? await this.tentarTerminar(edicao) : await edicao.gravarComPrazo();
       this.aFechar = false;
-      if (!guardado) return this.perguntarSePerde(edicao, s.perde, responder(true), { motivo, aoNao: responder(false) });
+      if (!guardado) return this.perguntarSePerde(edicao, s.perde, responder(true), { motivo, tambem: ditos.map((d) => d.paragrafo), aoNao: responder(false) });
       if (motivo === "aEditar") this.acabouEdicao(edicao);
       // Um conflito que só agora se viu: fechada a janela, ninguém o dizia.
       const conflitos = this.e.avisosNotas.slice(jaAvisados).map((a) => a.texto);
@@ -867,7 +889,6 @@ export class Loja {
       }
     }
     if (motivo === "aEditar") return responder(true)();
-    const ditos = motivos.map((m) => AO_FECHAR[m as keyof typeof AO_FECHAR]);
     const perde = motivos.some((m) => m !== "aProcessar" && m !== "emEspera");
     const doEstudo = motivos.some((m) => m === "aEstudar" || m === "respostaPorGuardar");
     const soDosDois = doEstudo && !motivos.includes("aExportar");

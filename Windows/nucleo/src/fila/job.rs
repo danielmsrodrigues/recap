@@ -104,8 +104,11 @@ pub struct JobVista {
     pub texto: String,
     pub gerar_apontamentos: bool,
     pub so_apontamentos: bool,
-    /// Há trabalho feito que ainda não está no disco e só existe enquanto este trabalho estiver na fila e a app aberta.
+    /// Há trabalho feito que ainda não está na pasta da aula: tirar este trabalho da fila perde-o.
     pub por_guardar: bool,
+    /// O mesmo, e nem no `fila.json` está: fechar a app também o perde.
+    #[serde(skip)]
+    pub perde_se_ao_fechar: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -129,11 +132,17 @@ pub(super) struct PorGravar {
     pub detalhe: String,
 }
 
-/// Uns apontamentos feitos pelo Claude que ainda não se guardaram, com o que se avisou ao fazê-los.
-#[derive(Debug, Clone)]
+/// Uns apontamentos feitos pelo Claude que ainda não se guardaram, com o que se avisou ao fazê-los. Vão para o `fila.json`: fechar
+/// a app, ou ela morrer, não os perde.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct PorGuardar {
     pub feitos: ApontamentosFeitos,
     pub avisos: Vec<String>,
+    /// O SHA-256 do `apontamentos.md` que se ia escrever: se for esse que lá está, são estes.
+    pub escritos: Option<String>,
+    /// Alguém voltou a pedir os apontamentos desta aula: estes só servem se forem os que se fariam agora.
+    pub repetido: bool,
 }
 
 /// Como estava a aula quando se começou a gerar os apontamentos: se a app morrer a meio, vê-se por aqui se já se trocaram.
@@ -280,7 +289,8 @@ impl Trabalho {
         }
     }
 
-    pub fn vista(&self) -> JobVista {
+    /// `gravada`: o `fila.json` tem tudo o que a fila tem de ter.
+    pub fn vista(&self, gravada: bool) -> JobVista {
         let etapa = |e: Etapa| {
             let s = &self.etapas[e as usize];
             EtapaVista { etapa: e, nome: e.nome(), fase: s.fase, progresso: s.progresso, detalhe: s.detalhe.clone() }
@@ -297,6 +307,7 @@ impl Trabalho {
             gerar_apontamentos: self.job.gerar_apontamentos,
             so_apontamentos: self.job.so_apontamentos,
             por_guardar: self.por_gravar.is_some() || self.por_guardar.is_some(),
+            perde_se_ao_fechar: self.por_gravar.is_some() || (self.por_guardar.is_some() && !gravada),
         }
     }
 }

@@ -145,3 +145,19 @@ fn um_pdf_de_cada_vez_e_so_com_apontamentos() {
     assert!(app.exportar_pdf(&id, &|_, _| Ok(PDF.to_vec())).unwrap_err().mensagem.contains("não tem apontamentos"));
     assert_eq!(app.exportar_markdown("inventado").unwrap_err().codigo, "exportar");
 }
+
+/// Um erro inesperado a meio de um PDF não deixa os seguintes à espera dele até se fechar o Recap.
+#[test]
+fn depois_de_um_panico_a_meio_de_um_pdf_continua_a_poder_exportar_se() {
+    let a = aula("x");
+    let id = a.destino("x.pdf");
+    let app = a.b.app.clone();
+    let panico = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.exportar_pdf(&id, &|_, _| panic!("a fingir"))));
+    assert!(panico.is_err());
+    assert!(app.motivos_para_nao_instalar().is_empty());
+    app.exportar_pdf(&id, &|_, _| {
+        assert_eq!(app.motivos_para_nao_instalar(), ["aExportar"]);
+        Ok(PDF.to_vec())
+    })
+    .unwrap();
+}

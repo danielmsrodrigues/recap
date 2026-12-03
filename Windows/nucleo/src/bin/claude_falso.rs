@@ -7,7 +7,7 @@
 //! - `erro_429`, `erro_login`, `erro_modelo`: terminam com um `result` de erro
 //! - `sem_result` (stderr e código 1), `sem_result_calado` (código 0), `morre_a_meio`, `arranque_falha`
 //! - `nao_le_entrada` (nunca lê o stdin), `neto` (lança um processo que herda os pipes e sai logo, sem resultado),
-//!   `fecha_stdout` (responde, fecha o stdout e fica vivo; só em Unix)
+//!   `fecha_stdout` (responde, fecha o stdout e fica vivo; só em Unix), `fica_vivo` (responde e não sai)
 //! - `lento` (fica à espera 60 s a meio da resposta), `batimento=<ficheiro>` (acrescenta um byte de 20 em 20 ms)
 
 use serde_json::{json, Value};
@@ -185,6 +185,9 @@ fn main() {
     let resultado = json!({"type": "result", "subtype": if e_erro { "error" } else { "success" }, "is_error": e_erro,
         "result": mensagem_de_erro, "total_cost_usd": 0.0421, "api_error_status": estado});
     linha(&resultado.to_string(), !tem("linhas_grandes"));
+    if tem("fica_vivo") {
+        thread::sleep(Duration::from_secs(60));
+    }
     if tem("fecha_stdout") {
         #[cfg(unix)]
         {

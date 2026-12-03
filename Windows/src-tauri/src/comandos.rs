@@ -1,7 +1,7 @@
 //! Os comandos do Tauri: só passam o pedido à `Aplicacao`, sempre numa thread de trabalho (a da janela nunca espera pelo
 //! disco, pela rede ou por um trinco), e abrem as janelas do sistema para escolher ficheiros.
 
-use crate::aplicacao::{Aplicacao, EXTENSOES};
+use crate::aplicacao::{Aplicacao, Fecho, EXTENSOES};
 use crate::atualizacoes::Atualizacoes;
 use crate::dto::*;
 use std::sync::Arc;
@@ -243,13 +243,19 @@ pub async fn fecho_visto(app: App<'_>) -> R<()> {
     Ok(())
 }
 
-/// A resposta à pergunta que a página faz quando recebe `fecho-pedido`.
+/// A resposta à pergunta que a página faz quando recebe `fecho-pedido`, com os motivos que ela mostrou (`aceites`). Se entretanto há
+/// outro, devolve-o, como vem em `fecho-pedido`, e não fecha.
 #[tauri::command]
-pub async fn fechar(app: App<'_>, janela: WebviewWindow, sim: bool) -> R<()> {
-    if app.fechar(sim) {
-        // Parar o motor e o Claude pode levar uns segundos: a janela não fica à vista parada.
-        let _ = janela.hide();
-        AppHandle::exit(janela.app_handle(), 0);
+pub async fn fechar(app: App<'_>, janela: WebviewWindow, sim: bool, aceites: Vec<String>) -> R<Option<String>> {
+    if !sim {
+        app.fecho_visto();
+        return Ok(None);
     }
-    Ok(())
+    if let Fecho::Perguntar(motivo) = app.fechar(&aceites) {
+        return Ok(Some(motivo.to_string()));
+    }
+    // Parar o motor e o Claude pode levar uns segundos: a janela não fica à vista parada.
+    let _ = janela.hide();
+    AppHandle::exit(janela.app_handle(), 0);
+    Ok(None)
 }

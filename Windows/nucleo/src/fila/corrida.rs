@@ -1,14 +1,14 @@
 //! Uma passagem de um trabalho pelas etapas, do vídeo aos apontamentos (`PipelineRunner.executar`). Corre na thread da
 //! fila e só escreve no trabalho enquanto for a corrida dele: depois de cancelado ou repetido, o que disser já não conta.
 
-use super::guardada::JaGerou;
+use super::guardada::{sha256, JaGerou};
 use super::job::{EstadoJob, Etapa, Inicio, Job, PorGravar, PorGuardar, Trabalho};
 use super::Interior;
 use crate::aula::{self, ErroAula};
 use crate::claude::ErroClaude;
 use crate::disco::{falta, tamanho, ErroDisco};
 use crate::biblioteca::mesmo_caminho;
-use crate::geracao::{fazer_apontamentos, guardar_apontamentos, ErroGeracao, Progresso};
+use crate::geracao::{fazer_apontamentos, guardar_apontamentos, ApontamentosFeitos, ErroGeracao, Progresso};
 use crate::modelos::{formatar_duracao, Segmento, Transcricao};
 use crate::modelos_whisper::{ErroDescarga, ModeloWhisper};
 use crate::motor::ErroMotor;
@@ -41,6 +41,8 @@ pub(super) enum Erro {
     Falha(String),
     /// Não se trocaram os apontamentos do Mac: repetir dava no mesmo, e não se promete outra coisa.
     FicaramOsDoMac(String),
+    /// Há apontamentos por guardar de quando a app se fechou, e os da aula já não são os que lá estavam.
+    MudaramEntretanto,
 }
 
 impl From<ErroAula> for Erro {
@@ -158,9 +160,10 @@ impl Corrida<'_> {
         }
         self.verificar()?;
         self.gerar(pasta).map_err(|e| match e {
-            Erro::Falha(m) if self.do_proprio(|t| t.por_guardar.is_some()) => Erro::Falha(format!(
-                "{m} Os apontamentos novos não se perderam: enquanto este trabalho estiver na fila e o Recap aberto, \"Tentar de novo\" só os volta a guardar."
-            )),
+            Erro::Falha(m) if self.do_proprio(|t| t.por_guardar.is_some()) => {
+                let aberto = if self.interior.estado().gravada { "" } else { " e o Recap aberto" };
+                Erro::Falha(format!("{m} Os apontamentos novos não se perderam: enquanto este trabalho estiver na fila{aberto}, \"Tentar de novo\" só os volta a guardar."))
+            }
             e => e,
         })
     }
@@ -354,13 +357,17 @@ impl Corrida<'_> {
         let inicio = Inicio::de(pasta).map_err(|e| Erro::Falha(format!("Não foi possível ler os apontamentos atuais desta aula: {e}.")))?;
         // Uma geração que a app deixou a meio pode já ter trocado os apontamentos.
         let interrompida = self.no_trabalho(|t| t.a_gerar_desde.clone());
+        let mut por_guardar = self.do_proprio(|t| t.por_guardar.clone());
         match interrompida.map_or(JaGerou::Nao, |antes| antes.ja_gerou(&inicio)) {
             // O que interrompeu não chegou a trocar nada. Esquece-se já: se isto ficar à espera do Claude, o que o
             // utilizador editar entretanto não é uma geração.
             JaGerou::Nao => self.registar(|t| t.a_gerar_desde = None),
+            // Com uns à espera de se guardarem, só estão feitos se forem esses os que lá estão.
+            _ if por_guardar.as_ref().is_some_and(|p| !p.sao(&inicio)) => return Err(Erro::MudaramEntretanto),
             ja => {
                 self.registar(|t| {
                     t.a_gerar_desde = None;
+                    t.por_guardar = None;
                     t.concluir(Etapa::Apontamentos, "Já estavam gerados".to_string());
                     if ja == JaGerou::Mudaram {
                         t.avisos_apontamentos.push("Os apontamentos já tinham mudado; não se geraram outra vez.".to_string());
@@ -370,9 +377,8 @@ impl Corrida<'_> {
             }
         }
         let transcricao = aula::ler_transcricao(pasta)?.ok_or(ErroGeracao::SemTranscricao)?;
-        // Os já feitos só servem se forem os que se fariam agora.
-        let mut por_guardar = self.do_proprio(|t| t.por_guardar.clone());
-        if let Some(p) = &por_guardar {
+        // Quem voltou a pedir só quer os já feitos se forem os que se fariam agora.
+        if let Some(p) = por_guardar.as_ref().filter(|p| p.repetido) {
             let servicos = &self.interior.servicos;
             let lingua = aula::abrir(&servicos.biblioteca(), pasta)?.lingua();
             if !p.feitos.servem(&transcricao, &servicos.opcoes_geracao(), lingua) {
@@ -387,15 +393,32 @@ impl Corrida<'_> {
         self.mudar(|t| t.a_gerar_desde = Some(inicio));
         self.interior.guardar();
         let resultado = self.fazer_e_guardar(pasta, por_guardar);
-        // Sabe-se como acabou: os apontamentos trocaram-se, ou estão como estavam.
+        // Sabe-se como acabou: os apontamentos trocaram-se, ou estão como estavam. Se a app está a fechar e ficaram uns por guardar,
+        // ao abrir é preciso saber se os da aula mudaram.
+        let a_fechar = self.interior.estado().a_fechar;
         self.registar(|t| {
-            t.a_gerar_desde = None;
+            if resultado.is_ok() || !a_fechar || t.por_guardar.is_none() {
+                t.a_gerar_desde = None;
+            }
             if let Ok(resumo) = &resultado {
                 t.concluir(Etapa::Apontamentos, resumo.clone());
                 t.texto.clear();
             }
         });
         resultado.map(|_| Fim::Feito)
+    }
+
+    /// O Claude acabou de escrever: vai já para o `fila.json`, para não se voltar a pagar se a app se fechar antes de os guardar.
+    fn chegaram(&self, pasta: &Path, feitos: &ApontamentosFeitos) {
+        let agora = Inicio::de(pasta).ok();
+        self.se_ainda_for(|t| {
+            let mut avisos = t.avisos_apontamentos.clone();
+            avisos.push("Estes apontamentos ficaram sem as explicações 💡: o Recap fechou-se antes de elas chegarem.".to_string());
+            t.por_guardar = Some(PorGuardar { feitos: feitos.clone(), avisos, escritos: None, repetido: false });
+            // Para se saber, ao abrir, se os da aula mudaram desde aqui.
+            t.a_gerar_desde = agora.or(t.a_gerar_desde.take());
+        });
+        self.interior.guardar();
     }
 
     /// Devolve o resumo da geração. O que o Claude escreveu fica no trabalho até estar no disco: já se pagou.
@@ -420,12 +443,28 @@ impl Corrida<'_> {
             None => {
                 let claude = servicos.claude()?;
                 let opcoes = servicos.opcoes_geracao();
-                let feitos = fazer_apontamentos(pasta, &biblioteca, claude.as_ref(), servicos.paginas_pdf(), &opcoes, &aviso, &self.cancelado)?;
-                self.do_proprio(|t| t.por_guardar = Some(PorGuardar { feitos: feitos.clone(), avisos: t.avisos_apontamentos.clone() }));
+                let ao_chegar = |feitos: &ApontamentosFeitos| self.chegaram(pasta, feitos);
+                let feitos = fazer_apontamentos(pasta, &biblioteca, claude.as_ref(), servicos.paginas_pdf(), &opcoes, &aviso, &ao_chegar, &self.cancelado);
+                let cancelaram = self.se_ainda_for(|_| ()).is_none();
+                let feitos = feitos.inspect_err(|_| {
+                    // A app a fechar fica com o que chegou; quem cancelou não o quer.
+                    if cancelaram {
+                        self.do_proprio(|t| t.por_guardar = None);
+                    }
+                })?;
+                self.do_proprio(|t| {
+                    t.por_guardar = Some(PorGuardar { feitos: feitos.clone(), avisos: t.avisos_apontamentos.clone(), escritos: None, repetido: cancelaram })
+                });
+                self.interior.guardar();
                 feitos
             }
         };
-        let g = guardar_apontamentos(pasta, &biblioteca, servicos.paginas_pdf(), &feitos, &aviso, &self.cancelado)?;
+        // Se a app morrer a meio da troca, reconhecem-se por isto.
+        let ao_escrever = |texto: &str| {
+            self.do_proprio(|t| t.por_guardar.iter_mut().for_each(|p| p.escritos = Some(sha256(texto.as_bytes()))));
+            self.interior.guardar();
+        };
+        let g = guardar_apontamentos(pasta, &biblioteca, servicos.paginas_pdf(), &feitos, &aviso, &ao_escrever, &self.cancelado)?;
         self.do_proprio(|t| t.por_guardar = None);
         if ja_estavam_feitos {
             self.registar(|t| t.avisos_apontamentos.push("Guardaram-se os apontamentos que já estavam feitos.".to_string()));
@@ -435,6 +474,13 @@ impl Corrida<'_> {
             resumo.push_str(&format!(" · servido por {} (fallback)", g.modelo_servido));
         }
         Ok(resumo)
+    }
+}
+
+impl PorGuardar {
+    /// Os apontamentos que estão na aula são estes: a app morreu depois de os escrever.
+    fn sao(&self, agora: &Inicio) -> bool {
+        agora.ultima_geracao == Some(self.feitos.geracao()) || (self.escritos.is_some() && self.escritos == agora.apontamentos)
     }
 }
 

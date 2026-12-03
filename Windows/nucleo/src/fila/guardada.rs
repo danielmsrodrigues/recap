@@ -1,6 +1,6 @@
 //! O `fila.json`: os trabalhos por acabar (à espera, a correr, falhados), para voltarem quando a app se abrir.
 
-use super::job::{EstadoJob, Etapa, Fase, Inicio, Job, Trabalho};
+use super::job::{EstadoJob, Etapa, Fase, Inicio, Job, PorGuardar, Trabalho};
 use crate::aula::AULA_JSON;
 use crate::disco::{caminho_fs, criar_pastas, falta, gravar, insistir, ler, ler_bytes, Documento, ErroDisco};
 use crate::geracao::APONTAMENTOS_MD;
@@ -42,6 +42,8 @@ struct JobGuardado {
     a_gerar: bool,
     ultima_geracao: Option<Uuid>,
     apontamentos_antes: Option<String>,
+    #[serde(default)]
+    por_guardar: Option<PorGuardar>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -75,6 +77,7 @@ impl Guardada {
                 a_gerar: t.a_gerar_desde.is_some(),
                 ultima_geracao: t.a_gerar_desde.as_ref().and_then(|i| i.ultima_geracao),
                 apontamentos_antes: t.a_gerar_desde.as_ref().and_then(|i| i.apontamentos.clone()),
+                por_guardar: t.por_guardar.clone(),
             })
         });
         Guardada { jobs: jobs.collect() }
@@ -123,6 +126,7 @@ impl JobGuardado {
         let mut t = Trabalho::novo(self.id, job);
         t.avisos_transcricao = self.avisos_transcricao;
         t.a_gerar_desde = self.a_gerar.then_some(Inicio { ultima_geracao: self.ultima_geracao, apontamentos: self.apontamentos_antes });
+        t.por_guardar = self.por_guardar;
         t.quedas = self.quedas + u32::from(self.estado == Estado::ACorrer);
         if self.estado == Estado::Falhou {
             t.estado = EstadoJob::Falhou;
@@ -147,10 +151,14 @@ pub(super) enum JaGerou {
     Mudaram,
 }
 
+pub(super) fn sha256(dados: &[u8]) -> String {
+    Sha256::digest(dados).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Inicio {
     pub fn de(aula: &Path) -> Result<Inicio, ErroDisco> {
         let apontamentos = match insistir(|| ler_bytes(&aula.join(APONTAMENTOS_MD))) {
-            Ok(dados) => Some(Sha256::digest(&dados).iter().map(|b| format!("{b:02x}")).collect()),
+            Ok(dados) => Some(sha256(&dados)),
             Err(ErroDisco::NaoExiste) => None,
             Err(e) => return Err(e),
         };

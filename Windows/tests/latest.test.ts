@@ -58,7 +58,7 @@ describe("publicar", () => {
   const HEAD = "a".repeat(40);
   interface Mundo { corrida: object; pubkey: string; versao: string; repo: object | null; releases: string[]; ficheiros: Record<string, Buffer>; chaveExiste: boolean }
   const normal = (): Mundo => ({
-    corrida: { databaseId: 7, headSha: HEAD, status: "completed", conclusion: "success", workflowName: "Windows", url: "https://x/7" }, pubkey: chave, versao: "9.9.9",
+    corrida: { databaseId: 7, headSha: HEAD, status: "completed", conclusion: "success", workflowName: "Windows", event: "push", url: "https://x/7" }, pubkey: chave, versao: "9.9.9",
     repo: { private: false }, releases: ["v9.9.8"], ficheiros: { [INSTALADOR]: readFileSync(dados(INSTALADOR)) }, chaveExiste: true,
   });
   async function correr(m: Partial<Mundo> = {}, opcoes: object = {}) {
@@ -112,6 +112,7 @@ describe("publicar", () => {
     ["com a corrida por acabar", corrida({ status: "in_progress", conclusion: "" }), "não acabou bem"],
     ["com a corrida vermelha", corrida({ conclusion: "failure" }), "não acabou bem"],
     ["com a corrida de outro commit", corrida({ headSha: "b".repeat(40) }), "commit"],
+    ["com uma corrida pedida à mão, que pode não trazer o motor da placa gráfica", corrida({ event: "workflow_dispatch" }), "à mão"],
     ["com a corrida de outro workflow", corrida({ workflowName: "Outro" }), "Windows"],
     ["com o instalador de outra versão", { versao: "9.9.10" }, "Recap_9.9.10_x64-setup.exe"],
     ["com dois instaladores", { ficheiros: { [INSTALADOR]: readFileSync(dados(INSTALADOR)), "Recap_1.0.0_x64-setup.exe": Buffer.from("MZ") } }, "só o instalador"],

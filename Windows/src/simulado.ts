@@ -86,6 +86,9 @@ export interface Simulado extends Api, AjustesSimulados {
   tirarPasta(calada?: boolean): void;
   instalarClaude(comSessao: boolean): void;
   pedirFecho(motivo: Eventos["fecho-pedido"]): void;
+  /** O que o Recap responde a um "sim" que não fale disto: o motivo apareceu com a pergunta já aberta. */
+  motivoParaNaoFechar(motivo: Eventos["fecho-pedido"]): void;
+  fechou(): boolean;
   /** Os apontamentos de uma aula, pelo tema, como estão "no disco". */
   notasDe(tema: string): string;
   /** Os apontamentos mudam noutro sítio. */
@@ -240,6 +243,8 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
 
   let jobs: Job[] = [];
   let pausa: string | null = null;
+  let motivoDeFecho: Eventos["fecho-pedido"] | null = null;
+  let fechou = false;
   let avisosDaFila: string[] = [];
   const etapas = (a: Partial<Etapa>, t: Partial<Etapa>, p: Partial<Etapa>): Etapa[] => [
     { etapa: "audio", nome: "Extrair áudio", fase: "pendente", progresso: null, detalhe: null, ...a },
@@ -666,6 +671,8 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
       if (caso === "nao-grava") falhasDeSempre.set("guardarApontamentos", { codigo: "disco", mensagem: "Não foi possível guardar os apontamentos: não se conseguiu gravar o ficheiro: o disco está cheio." });
     },
     pedirFecho: (motivo) => emitir("fecho-pedido", motivo),
+    motivoParaNaoFechar: (motivo) => void (motivoDeFecho = motivo),
+    fechou: () => fechou,
 
     ouvir(evento, f) {
       if (aOuvir++ === 0) arrastos.forEach((a) => document.addEventListener(a, aArrastar));
@@ -798,6 +805,12 @@ export function criarSimulado(caso: string, opcoes: { vivo?: boolean; agora?: Da
         emitir("modelo", null);
       }),
     fechoVisto: () => pedido("fechoVisto", undefined, () => undefined),
-    fechar: (sim) => pedido("fechar", sim, () => undefined),
+    fechar: (sim, aceites) =>
+      pedido("fechar", sim, () => {
+        if (!sim) return null;
+        if (motivoDeFecho?.split("+").some((m) => !aceites.includes(m))) return motivoDeFecho;
+        fechou = true;
+        return null;
+      }),
   };
 }

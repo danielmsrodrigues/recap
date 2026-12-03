@@ -170,7 +170,10 @@ fn o_modelo_sugerido_depende_da_memoria_e_da_placa() {
     assert_eq!(sugerido(6, false), ModeloWhisper::SmallQ5);
     assert_eq!(sugerido(6, true), ModeloWhisper::TurboQ5);
     assert_eq!(sugerido(16, false), ModeloWhisper::TurboQ5);
-    assert_eq!(sugerido(8, false), ModeloWhisper::SmallQ5);
+    assert_eq!(sugerido(7, false), ModeloWhisper::SmallQ5);
+    // 8 GB menos o que o firmware guarda para si, e 8 GB certos.
+    assert_eq!([7_900 << 20, 8 << 30, 6 << 30].map(memoria_em_gb), [8, 8, 6]);
+    assert_eq!(sugerido(8, false), ModeloWhisper::TurboQ5);
     assert_eq!(sugerido(32, true), ModeloWhisper::TurboQ5);
 }
 

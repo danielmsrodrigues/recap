@@ -81,7 +81,8 @@ export interface Api extends ApiAjustes {
   /** A pergunta de `fecho-pedido` está à vista: sem isto, o Recap dá a página por parada e fecha ao segundo X. */
   fechoVisto(): Promise<void>;
   /** A resposta a `fecho-pedido`. */
-  fechar(sim: boolean): Promise<void>;
+  /** A resposta à pergunta de fechar, com os motivos que ela mostrou. Se entretanto há outro, devolve-o e não fecha. */
+  fechar(sim: boolean, aceites: string[]): Promise<MotivoFecho | null>;
 }
 
 /** Qualquer erro, na forma que se mostra. Os do próprio Tauri vêm em texto e em inglês: ficam para o detalhe. */
@@ -134,7 +135,7 @@ async function apiTauri(): Promise<Api> {
     modeloDescarregar: () => invoke("modelo_descarregar"),
     modeloCancelar: () => invoke("modelo_cancelar"),
     fechoVisto: () => invoke("fecho_visto"),
-    fechar: (sim) => invoke("fechar", { sim }),
+    fechar: (sim, aceites) => invoke("fechar", { sim, aceites }),
     ...ajustesTauri(invoke),
   };
 }

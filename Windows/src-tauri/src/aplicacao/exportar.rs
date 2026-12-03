@@ -7,6 +7,7 @@ use crate::exportar::{escrever_markdown, Markdown};
 use nucleo::disco::{gravar_bytes, ler_bytes};
 use nucleo::estudo::documento_pdf;
 use nucleo::titulo::tema;
+use std::sync::TryLockError;
 
 /// O PDF que fica ao lado dos apontamentos: no Mac é dele que se exporta, e é o que o iPhone partilha.
 const APONTAMENTOS_PDF: &str = "apontamentos.pdf";
@@ -35,7 +36,7 @@ impl Exportacoes {
     }
 
     pub fn a_fazer_um_pdf(&self) -> bool {
-        matches!(self.um_de_cada_vez.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+        matches!(self.um_de_cada_vez.try_lock(), Err(TryLockError::WouldBlock))
     }
 }
 
@@ -133,7 +134,12 @@ impl Aplicacao {
     /// `imprimir` faz o PDF a partir do texto e do endereço das imagens, e devolve-o inteiro: só então se toca no destino, e de uma vez.
     pub fn exportar_pdf(&self, id: &str, imprimir: &dyn Fn(&str, &str) -> Result<Vec<u8>, String>) -> R<()> {
         let d = self.destino(id)?;
-        let Ok(_vez) = self.exportacoes.um_de_cada_vez.try_lock() else { return Err(erro("Já se está a criar um PDF. Espera que acabe.")) };
+        let _vez = match self.exportacoes.um_de_cada_vez.try_lock() {
+            Ok(vez) => vez,
+            // Um pânico num PDF anterior: não guarda nada que possa ter ficado a meio.
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(erro("Já se está a criar um PDF. Espera que acabe.")),
+        };
         let dados = match &d.resposta {
             Some(r) => r.clone().into_bytes(),
             None => self.notas_para_exportar(&d.aula)?,

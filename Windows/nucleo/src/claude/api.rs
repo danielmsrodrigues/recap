@@ -181,7 +181,8 @@ impl ClaudeApi {
         let mut lote = LoteDeTexto::novo();
         let resultado = loop {
             if cancelado.load(Ordering::SeqCst) {
-                break Err(ErroClaude::Cancelado);
+                // Se a mensagem já acabou e só falta a ligação fechar, está completa e paga: devolve-se, e quem cancelou decide.
+                break acumulador.resultado().map_err(|_| ErroClaude::Cancelado);
             }
             match rx.recv_timeout(INTERVALO) {
                 Ok(Msg::Linha(json)) => match acumulador.processar_json(&json) {

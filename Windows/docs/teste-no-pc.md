@@ -79,3 +79,8 @@ Os passos 22 e 23 só se podem fazer quando houver duas versões publicadas.
     **Esperado:** diz que não foi possível e para veres a ligação. Fecha e abre o Recap ainda sem internet: não aparece nenhum aviso sobre isto. Enquanto não houver versões publicadas, a parte "Versão" não existe.
 25. Desinstala em Definições do Windows → Aplicações → Recap.
     **Esperado:** o programa sai do menu Iniciar. A pasta `Aulas` e a pasta `%APPDATA%\Recap` continuam lá.
+    A caixa do desinstalador que fala em apagar os dados da aplicação só apaga o que a janela guardou (tamanhos, última escolha). As aulas, as definições, os modelos e a chave da API ficam, com ou sem ela. Para os tirar à mão:
+    - as aulas: a pasta `Aulas`, na pasta do utilizador (ou a que se escolheu nas Definições);
+    - as definições: `%APPDATA%\Recap`;
+    - a fila e os modelos: `%LOCALAPPDATA%\Recap`;
+    - a chave da API: Painel de Controlo → Gestor de Credenciais → Credenciais do Windows → Credenciais genéricas → "Recap: chave da API da Anthropic". Também se apaga nas Definições do Recap, antes de desinstalar.

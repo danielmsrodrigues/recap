@@ -531,7 +531,47 @@ describe("a aula", () => {
     await calma();
     expect(texto(q(".detalhe"))).toContain("Esta aula ainda não foi transcrita.");
     await carregar("Transcrever");
-    expect(api.chamadas.find((c) => c.nome === "transcrever")).toBeTruthy();
+    expect(api.chamadas.find((c) => c.nome === "transcrever")!.pedido).toMatchObject({ gerar: true });
+  });
+
+  it("transcrever_respeita_a_escolha_de_nao_gerar_apontamentos", async () => {
+    localStorage.setItem("gerarApontamentos", "nao");
+    await abrir();
+    aulaDaLista("Aula 5").click();
+    await calma();
+    await carregar("Transcrever");
+    expect(api.chamadas.find((c) => c.nome === "transcrever")!.pedido).toMatchObject({ gerar: false });
+  });
+
+  it("transcrever_uma_aula_que_ja_tem_apontamentos_pergunta_antes_de_os_trocar", async () => {
+    await abrir("mac");
+    aulaDaLista("Determinantes").click();
+    await calma();
+    // Apagou-se o transcricao.json para a transcrever outra vez: os apontamentos ficaram.
+    const semTranscricao = { ...app.loja.e.aberta!, transcricao: null, video: { nome: "v.mp4", caminho: "C:\\v.mp4", existe: true } };
+    app.loja.mudar({ aberta: semTranscricao, separador: "transcricao" });
+    await calma();
+    const transcritas = () => api.chamadas.filter((c) => c.nome === "transcrever").map((c) => c.pedido);
+    await carregar("Transcrever", q(".detalhe")!);
+    expect(tituloDaFolha()).toBe("Gerar de novo os apontamentos?");
+    expect(texto(folha())).toContain("apontamentos.anterior.md");
+    expect(texto(folha())).not.toContain("A transcrição e os slides são reutilizados");
+    expect(transcritas()).toEqual([]);
+    await carregar("Cancelar", folha()!);
+    expect(transcritas()).toEqual([]);
+    await carregar("Transcrever", q(".detalhe")!);
+    await carregar("Transcrever e gerar de novo", folha()!);
+    expect(transcritas()).toMatchObject([{ gerar: true }]);
+  });
+
+  it("com_apontamentos_que_so_o_mac_pode_refazer_transcreve_so", async () => {
+    await abrir("mac");
+    aulaDaLista("Determinantes").click();
+    await calma();
+    app.loja.mudar({ aberta: { ...app.loja.e.aberta!, transcricao: null, video: { nome: "v.mp4", caminho: "C:\\v.mp4", existe: true }, gerar: { pode: false, aviso: "No Mac." } }, separador: "transcricao" });
+    await calma();
+    await carregar("Transcrever", q(".detalhe")!);
+    expect(api.chamadas.find((c) => c.nome === "transcrever")!.pedido).toMatchObject({ gerar: false });
   });
 
   it("uma_transcricao_que_nao_se_le_nao_se_confunde_com_nenhuma", async () => {
@@ -899,6 +939,17 @@ describe("fechar", () => {
     expect(texto(folha())).toContain("perde-se");
     await carregar("Fechar o Recap");
     expect(api.chamadas.at(-1)).toMatchObject({ nome: "fechar", pedido: true });
+  });
+
+  it("um_motivo_que_apareceu_com_a_pergunta_aberta_pergunta_se_outra_vez", async () => {
+    await abrir("a-transcrever");
+    api.pedirFecho("aProcessar");
+    await calma();
+    api.motivoParaNaoFechar("porGuardar");
+    await carregar("Fechar o Recap");
+    expect([tituloDaFolha(), api.fechou()]).toEqual(["Há trabalho feito por guardar", false]);
+    await carregar("Fechar o Recap");
+    expect([folha(), api.fechou()]).toEqual([null, true]);
   });
 });
 

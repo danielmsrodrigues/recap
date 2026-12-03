@@ -19,7 +19,7 @@ use crate::disco::falta;
 use crate::servicos::Servicos;
 use corrida::{Corrida, Erro, Fim, MotorAberto};
 use guardada::Guardada;
-use job::Trabalho;
+use job::{PorGuardar, Trabalho};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -46,6 +46,8 @@ struct Estado {
     avisos: Vec<String>,
     /// O `fila.json` já foi lido: antes disso não se grava, para não apagar o que lá está.
     recuperada: bool,
+    /// O `fila.json` tem tudo o que devia ter (ver `guardar`).
+    gravada: bool,
     a_fechar: bool,
     /// Sobe a cada pedido para a thread da fila voltar a ver o que há para fazer.
     sinais: u64,
@@ -104,26 +106,37 @@ impl Interior {
     /// Grava os trabalhos por acabar. Se não conseguir, a fila continua em memória e fica um aviso.
     fn guardar(&self) {
         let mut g = self.gravador();
+        let gravada = self.gravar_com(&mut g);
+        self.estado().gravada = gravada;
+    }
+
+    fn gravar_com(&self, g: &mut Gravador) -> bool {
         let guardada = {
             let e = self.estado();
             if !e.recuperada {
-                return;
+                return false;
             }
             Guardada::de(&e.jobs, e.a_fechar)
         };
         if g.ultima.as_ref() == Some(&guardada) {
-            return;
+            return true;
         }
         if g.por_afastar {
             // Se entretanto alguém o apagou ou o tirou dali, já não há nada a proteger.
             if !falta(&self.ficheiro) && guardada::por_de_lado(&self.ficheiro).is_err() {
-                return;
+                return false;
             }
             g.por_afastar = false;
         }
         match guardada.gravar(&self.ficheiro) {
-            Ok(()) => g.ultima = Some(guardada),
-            Err(e) => self.avisar(format!("Não foi possível guardar a fila: se o Recap se fechar, os trabalhos por acabar perdem-se. ({e})")),
+            Ok(()) => {
+                g.ultima = Some(guardada);
+                true
+            }
+            Err(e) => {
+                self.avisar(format!("Não foi possível guardar a fila: se o Recap se fechar, os trabalhos por acabar perdem-se. ({e})"));
+                false
+            }
         }
     }
 
@@ -261,6 +274,11 @@ impl Interior {
             }
             Err(Erro::Cancelado) => t.falhar("O trabalho parou a meio. Tenta de novo.".to_string()),
             Err(Erro::Falha(m) | Erro::FicaramOsDoMac(m)) => t.falhar(m),
+            Err(Erro::MudaramEntretanto) => {
+                // Já se disse: "Tentar de novo" é querer trocá-los.
+                t.a_gerar_desde = None;
+                t.falhar("Os apontamentos desta aula mudaram entretanto, e ficaram esses. Os que o Claude escreveu não se perderam: \"Tentar de novo\" põe-nos no lugar, sem os voltar a pedir, e os atuais ficam em apontamentos.anterior.md.".to_string());
+            }
             Err(Erro::SemClaude(m)) => {
                 e.pausa = Some(format!("{m} Os apontamentos das outras aulas esperam até tentares de novo; as transcrições continuam."));
                 t.falhar(m);
@@ -322,7 +340,7 @@ impl Fila {
                 }
                 // Os apontamentos de um cancelado não: quem pede outra vez quer uns novos.
                 if antigo.estado != EstadoJob::Cancelado {
-                    novo.por_guardar = antigo.por_guardar.take().or(novo.por_guardar);
+                    novo.por_guardar = antigo.por_guardar.take().map(|p| PorGuardar { repetido: true, ..p }).or(novo.por_guardar);
                 }
             }
             e.jobs.retain(|t| !da_aula(t));
@@ -356,6 +374,7 @@ impl Fila {
             if !t.ativo() {
                 t.reiniciar();
                 t.quedas = 0;
+                t.por_guardar.iter_mut().for_each(|p| p.repetido = true);
             }
         });
         if self.interior.estado().jobs.iter().any(|t| t.id == id && t.job.gerar_apontamentos) {
@@ -381,7 +400,8 @@ impl Fila {
 
     /// Como está cada trabalho, pela ordem da fila. Nunca espera pelo que está a correr.
     pub fn estado(&self) -> Vec<JobVista> {
-        self.interior.estado().jobs.iter().map(Trabalho::vista).collect()
+        let e = self.interior.estado();
+        e.jobs.iter().map(|t| t.vista(e.gravada)).collect()
     }
 
     /// Porque é que há apontamentos à espera do Claude, se os há.
