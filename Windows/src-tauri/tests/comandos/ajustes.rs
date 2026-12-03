@@ -159,6 +159,40 @@ fn mudar_a_pasta_recarrega_a_biblioteca_sem_mover_nada() {
 }
 
 #[test]
+fn a_pasta_do_recap_no_icloud_encontra_se_sozinha() {
+    let b = banco();
+    let contentor = b.pasta.caminho("iCloudDrive/iCloud~pt~danielrodrigues~Recap");
+    assert_eq!(b.app.pasta_do_icloud().unwrap(), None);
+    assert_eq!(b.app.propor_pasta_do_icloud().unwrap_err().codigo, "pasta");
+    // Ainda a chegar: sem nenhuma aula, não se propõe.
+    fs::create_dir_all(contentor.join("Documents/_recap")).unwrap();
+    assert_eq!(b.app.pasta_do_icloud().unwrap(), None);
+
+    // Sem a pasta `Documents`, como o Windows costuma mostrar.
+    escrever_aula(&contentor.join("Física/2026-10-02_Ondas"), "Ondas", dia(2026, 10, 2));
+    assert_eq!(b.app.pasta_do_icloud().unwrap(), Some(s(&contentor)));
+    fs::remove_dir_all(contentor.join("Física")).unwrap();
+
+    // Com ela, e com as aulas dentro de um curso.
+    let documentos = contentor.join("Documents");
+    escrever_aula(&documentos.join("Engenharia/Física/2026-10-02_Ondas"), "Ondas", dia(2026, 10, 2));
+    assert_eq!(b.app.pasta_do_icloud().unwrap(), Some(s(&documentos)));
+
+    // Vê-la não toma o lugar da que se está a escolher.
+    let outra = b.pasta.caminho("Outras");
+    escrever_aula(&outra.join("Química/2026-10-03_Sais"), "Sais", dia(2026, 10, 3));
+    b.app.propor_pasta(outra.clone()).unwrap();
+    b.app.pasta_do_icloud().unwrap();
+    b.app.mudar_pasta(false).unwrap();
+    assert_eq!(b.app.definicoes().unwrap().pasta, s(&outra));
+
+    assert_eq!(b.app.propor_pasta_do_icloud().unwrap().unwrap().pasta, s(&documentos));
+    b.app.mudar_pasta(false).unwrap();
+    assert_eq!(b.app.definicoes().unwrap().pasta, s(&documentos));
+    assert_eq!(b.app.pasta_do_icloud().unwrap(), None, "já é a de agora");
+}
+
+#[test]
 fn com_uma_aula_na_fila_ou_a_editar_a_pasta_nao_muda() {
     let b = banco();
     let outra = b.pasta.caminho("Outras");

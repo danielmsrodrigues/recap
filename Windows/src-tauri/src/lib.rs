@@ -10,6 +10,7 @@ pub mod dto_ajustes;
 pub mod esquema;
 pub mod estudo;
 pub mod exportar;
+mod icloud;
 pub mod plataforma;
 pub mod servicos;
 pub mod sistema;
@@ -206,6 +207,8 @@ pub fn run() {
             comandos_ajustes::modelo_descarregar_este,
             comandos_ajustes::modelo_apagar,
             comandos_ajustes::escolher_pasta,
+            comandos_ajustes::pasta_do_icloud,
+            comandos_ajustes::propor_pasta_do_icloud,
             comandos_ajustes::mudar_pasta,
             comandos_ajustes::preferencias,
             comandos_ajustes::mudar_preferencias,

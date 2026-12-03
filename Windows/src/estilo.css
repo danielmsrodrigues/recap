@@ -822,6 +822,8 @@ time {
 
 .largar-aqui > .icone { width: 32px; height: 32px; stroke-width: 0.8; color: var(--texto-2); }
 .largar-aqui > div { flex: 1 1 240px; }
+.largar-aqui > .acoes { flex: none; }
+.largar-aqui.icloud { margin-top: 12px; border-style: solid; border-color: var(--traco); }
 .largar-aqui p { margin-top: 4px; color: var(--texto-2); }
 
 .por-rever { margin-top: 40px; }

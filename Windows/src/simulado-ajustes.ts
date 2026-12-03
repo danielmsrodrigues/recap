@@ -32,6 +32,8 @@ interface Pecas {
   mudouModelo: () => void;
 }
 
+const ICLOUD = "C:\\Users\\Ana\\iCloudDrive\\iCloud~pt~danielrodrigues~Recap";
+
 export const CASOS_DOS_AJUSTES = ["definicoes", "definicoes-chave", "pasta-recusada", "preferencias-por-ler", "editar-cadeira", "a-exportar", "exportar-falhou"];
 
 export function ajustesSimulados(p: Pecas) {
@@ -98,6 +100,12 @@ export function ajustesSimulados(p: Pecas) {
       p.pedido("escolherPasta", undefined, () => {
         proposta = "D:\\Outras aulas";
         return { pasta: proposta, cadeiras: 1, aulas: 2, vazia: false };
+      }),
+    pastaDoIcloud: () => p.pedido("pastaDoIcloud", undefined, () => (p.caso === "icloud" && d.pasta !== ICLOUD ? ICLOUD : null)),
+    proporPastaDoIcloud: () =>
+      p.pedido("proporPastaDoIcloud", undefined, () => {
+        proposta = ICLOUD;
+        return { pasta: ICLOUD, cadeiras: 1, aulas: 2, vazia: false };
       }),
     mudarPasta: (porDefeito) =>
       p.pedido("mudarPasta", porDefeito, () => {

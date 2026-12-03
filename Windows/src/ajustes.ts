@@ -4,7 +4,7 @@
 // A chave da API nunca entra no estado: lê-se do campo no momento de a guardar, e o campo esvazia-se logo.
 
 import { erroUi } from "./api";
-import { ativo, type Loja } from "./estado";
+import { ativo, lembrar, type Loja } from "./estado";
 import type { CadeiraEditavel, Definicoes, Destino, PedidoDefinicoes, PedidoPreferencias, Preferencias } from "./tipos-ajustes";
 import type { Aula, Cadeira } from "./tipos";
 
@@ -64,6 +64,7 @@ export function abrirDefinicoes(loja: Loja, separador: Separador = "geral"): voi
   void lerDefinicoes(loja);
   void lerPreferencias(loja);
   void loja.lerPreparacao();
+  void loja.verIcloud();
 }
 
 /** Sobe a cada leitura ou mudança: uma resposta atrasada não desfaz a última. */
@@ -164,14 +165,32 @@ export function porqueNaoMuda(loja: Loja): string | null {
   return null;
 }
 
-export async function escolherPasta(loja: Loja, porDefeito: boolean): Promise<void> {
+const ICLOUD_NAO = "icloudNao";
+
+/** A pasta do iCloud que o Início propõe, até se dizer que não ou se escolher qualquer pasta. Nas definições está sempre. */
+export const pastaAPropor = (loja: Loja): string | null => (loja.e.icloud && lembrar.ler(ICLOUD_NAO) !== loja.e.icloud ? loja.e.icloud : null);
+
+export function naoProporMais(loja: Loja): void {
+  if (loja.e.icloud) lembrar.por(ICLOUD_NAO, loja.e.icloud);
+  loja.mudar({});
+}
+
+/** Pelas definições, que é onde se vê a pasta de agora e o que correr mal. */
+export async function usarAPastaDoIcloud(loja: Loja): Promise<void> {
+  abrirDefinicoes(loja);
+  await lerDefinicoes(loja);
+  await escolherPasta(loja, "icloud");
+}
+
+export async function escolherPasta(loja: Loja, qual: "outra" | "icloud" | "porDefeito"): Promise<void> {
+  const porDefeito = qual === "porDefeito";
   const atual = folhaDe(loja)?.definicoes;
   if (!atual || !(await gravarContexto(loja))) return;
   let nova = atual.pastaPorDefeito;
   let tem: string | null = null;
   if (!porDefeito) {
     const correu = await fazer(loja, "pasta", async () => {
-      const p = await loja.api.escolherPasta();
+      const p = await (qual === "icloud" ? loja.api.proporPastaDoIcloud() : loja.api.escolherPasta());
       nova = p?.pasta ?? "";
       if (p?.aulas) tem = `Já tem ${p.aulas === 1 ? "1 aula" : `${p.aulas} aulas`} em ${p.cadeiras === 1 ? "1 cadeira" : `${p.cadeiras} cadeiras`}.`;
       else if (p) tem = p.vazia ? "Está vazia: as próximas aulas vão para lá." : "Não tem aulas do Recap. As pastas que lá estão vão aparecer como cadeiras.";
@@ -190,6 +209,7 @@ export async function escolherPasta(loja: Loja, porDefeito: boolean): Promise<vo
 
 async function mudarPasta(loja: Loja, porDefeito: boolean): Promise<void> {
   if (!(await fazer(loja, "pasta", () => loja.api.mudarPasta(porDefeito)))) return;
+  naoProporMais(loja);
   mudar(loja, { preferencias: null, contexto: null });
   await loja.mudouDePasta();
   mudar(loja, { curso: loja.e.curso });

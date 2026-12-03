@@ -1,5 +1,6 @@
 // Sem aula aberta: o dia, o que falta rever, e por onde entra uma aula nova (largar o vídeo em qualquer sítio da janela).
 
+import { naoProporMais, pastaAPropor, usarAPastaDoIcloud } from "../ajustes";
 import { botao, cor } from "../componentes/comuns";
 import { icone } from "../componentes/icones";
 import { dataCurta, diaPorExtenso } from "../datas";
@@ -30,6 +31,14 @@ export function inicio(loja: Loja): No {
       h("div", {}, h("h2", { id: "titulo-largar" }, "Tens o vídeo da aula?"), h("p", {}, "Larga-o em qualquer sítio desta janela. O Recap transcreve-o neste PC e escreve os apontamentos.")),
       botao("Escolher um vídeo…", { tipo: semNada ? "principal" : "normal", ao: () => void loja.escolherVideos() }),
     ),
+    pastaAPropor(loja) &&
+      h(
+        "section",
+        { classe: "largar-aqui icloud", "aria-labelledby": "titulo-icloud" },
+        icone("pasta"),
+        h("div", {}, h("h2", { id: "titulo-icloud" }, "As tuas aulas estão no iCloud"), h("p", {}, "O Recap encontrou a pasta do Mac neste PC. Antes de mudar, mostra-te o que lá está.")),
+        h("div", { classe: "acoes" }, botao("Agora não", { tipo: "discreto", ao: () => naoProporMais(loja) }), botao("Usar esta pasta…", { ao: () => void usarAPastaDoIcloud(loja) })),
+      ),
     faltam.length > 0 &&
       h(
         "section",

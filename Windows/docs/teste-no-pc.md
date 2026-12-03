@@ -64,6 +64,8 @@ Se um passo não der o que está escrito, aponta o número, o que apareceu e tir
     **Esperado:** o Explorador abre na pasta certa.
 20. Em Definições (Ctrl+,) → "Pasta das aulas", carrega em "Escolher…" e escolhe uma pasta vazia. Depois volta a "Pasta por defeito".
     **Esperado:** com a pasta nova a lista fica vazia; com a de antes, as aulas voltam todas.
+    Se usas o Recap no Mac com as aulas no iCloud: instala o iCloud para Windows, liga o iCloud Drive, espera que a pasta do Recap chegue e volta a abrir o Recap.
+    **Esperado:** o Início diz "As tuas aulas estão no iCloud". Carrega em "Usar esta pasta…" e confere o número de aulas antes de aceitar. O mesmo botão está nas Definições, ao lado de "Escolher…". Se não aparecer, aponta os nomes das pastas que vês no iCloud Drive, ou se o iCloud está noutro disco: o Recap só procura na pasta do utilizador.
 21. Copia a pasta da cadeira do passo 6 para a pasta das aulas do Mac e abre-a no Recap do Mac.
     **Esperado:** o título, a transcrição, os apontamentos e a pergunta do passo 15 estão lá. Faz o contrário com uma cópia de uma cadeira do Mac: abre no PC, com as imagens dos slides.
 

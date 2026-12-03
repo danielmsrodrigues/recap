@@ -45,6 +45,18 @@ pub async fn escolher_pasta(app: App<'_>, janela: WebviewWindow) -> R<Option<Pas
     a_parte(app, move |a| a.propor_pasta(pasta.path().to_path_buf())).await
 }
 
+/// A pasta das aulas no iCloud Drive deste PC, se lá está e não é a de agora.
+#[tauri::command]
+pub async fn pasta_do_icloud(app: App<'_>) -> R<Option<String>> {
+    a_parte(app, |a| a.pasta_do_icloud()).await
+}
+
+/// Como `escolher_pasta`, mas com essa.
+#[tauri::command]
+pub async fn propor_pasta_do_icloud(app: App<'_>) -> R<Option<PastaPropostaDto>> {
+    a_parte(app, |a| a.propor_pasta_do_icloud()).await
+}
+
 #[tauri::command]
 pub async fn mudar_pasta(app: App<'_>, por_defeito: bool) -> R<()> {
     a_parte(app, move |a| a.mudar_pasta(por_defeito)).await

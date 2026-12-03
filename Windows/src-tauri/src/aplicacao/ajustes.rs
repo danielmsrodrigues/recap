@@ -241,6 +241,25 @@ impl Aplicacao {
         Ok(Some(feita))
     }
 
+    /// Só se mostra: não fica proposta, para não tomar o lugar da que se esteja a escolher.
+    pub fn pasta_do_icloud(&self) -> R<Option<String>> {
+        Ok(self.procurar_no_icloud()?.map(|p| texto(&p)))
+    }
+
+    pub fn propor_pasta_do_icloud(&self) -> R<Option<PastaPropostaDto>> {
+        match self.procurar_no_icloud()? {
+            Some(pasta) => self.propor_pasta(pasta),
+            None => Err(ErroUi::novo("pasta", "A pasta do Recap já não está no iCloud Drive deste PC. Vê se o iCloud para Windows está ligado.")),
+        }
+    }
+
+    fn procurar_no_icloud(&self) -> R<Option<PathBuf>> {
+        self.carregar_definicoes()?;
+        // As aulas por defeito estão na pasta do utilizador, que é onde o iCloud põe a dele.
+        let achada = self.definicoes.raiz_por_defeito().parent().and_then(crate::icloud::procurar);
+        Ok(achada.filter(|p| !mesmo_caminho(p, &self.definicoes.raiz())))
+    }
+
     /// Passa a ler a pasta que se propôs, ou a de origem. As aulas ficam onde estão.
     pub fn mudar_pasta(&self, por_defeito: bool) -> R<()> {
         self.carregar_definicoes()?;

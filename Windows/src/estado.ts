@@ -115,6 +115,8 @@ export interface Estado {
   exportacao: Exportacao | null;
   /** A versão nova que há para instalar. */
   atualizacao: Atualizacao | null;
+  /** A pasta das aulas no iCloud Drive deste PC, se lá está e não é a de agora. */
+  icloud: string | null;
   /** O último erro de uma ação (marcar, gerar…). */
   falha: string | null;
 }
@@ -192,7 +194,7 @@ export class Loja {
   e: Estado = {
     pronto: false, erro: null, arranque: null, cursos: [], curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" },
     selecao: null, ...OUTRA_AULA, desenhada: null, edicao: null, formato: SEM_FORMATO, avisosNotas: [], pesquisa: "", resultados: null,
-    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: null, estudo: estudoVazio(), escolha: null, revista: null, exportacao: null, atualizacao: null, falha: null,
+    fila: { jobs: [], pausa: null, avisos: [] }, preparacao: null, folhas: [], videos: [], arrasto: null, estudo: estudoVazio(), escolha: null, revista: null, exportacao: null, atualizacao: null, icloud: null, falha: null,
   };
   private relogioRevista?: ReturnType<typeof setTimeout>;
   private relogioProcura?: ReturnType<typeof setTimeout>;
@@ -261,6 +263,7 @@ export class Loja {
     } catch (e) {
       this.mudar({ erro: erroUi(e) });
     }
+    void this.verIcloud();
     await Promise.all([this.reler(), this.lerFila(), this.lerPreparacao()]);
     if (this.e.preparacao && !this.e.preparacao.completa) this.abrirPreparar();
   }
@@ -311,7 +314,13 @@ export class Loja {
     return this.e.erro?.codigo === "semPasta";
   }
 
+  /** Não encontrar a pasta do iCloud não é um erro: escolhe-se à mão. */
+  async verIcloud(): Promise<void> {
+    this.mudar({ icloud: await this.api.pastaDoIcloud().catch(() => null) });
+  }
+
   async atualizar(): Promise<void> {
+    void this.verIcloud();
     await this.api.atualizar().catch(() => undefined);
     await Promise.all([this.reler(), this.lerFila()]);
   }
@@ -338,7 +347,7 @@ export class Loja {
   async mudouDePasta(): Promise<void> {
     this.mudancas++;
     this.mudar({ curso: "", cadeiras: null, semestre: null, filtro: { tipo: "inicio" }, selecao: null, ...OUTRA_AULA, pesquisa: "", resultados: null, revista: null });
-    await Promise.all([this.reler(), this.lerFila()]);
+    await Promise.all([this.reler(), this.lerFila(), this.verIcloud()]);
   }
 
   todas(): Cadeira[] {

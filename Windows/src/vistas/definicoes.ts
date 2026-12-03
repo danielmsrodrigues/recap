@@ -151,8 +151,9 @@ function pasta(loja: Loja, f: FolhaDefinicoes, d: Definicoes): No {
     h(
       "div",
       { classe: "acoes" },
-      botao("Escolher…", { inativo: !!porque, ao: () => void escolherPasta(loja, false), props }),
-      !d.usaAPorDefeito && botao("Pasta por defeito", { inativo: !!porque, ao: () => void escolherPasta(loja, true), props: { ...props, title: d.pastaPorDefeito } }),
+      botao("Escolher…", { inativo: !!porque, ao: () => void escolherPasta(loja, "outra"), props }),
+      loja.e.icloud && botao("Usar a do iCloud…", { inativo: !!porque, ao: () => void escolherPasta(loja, "icloud"), props: { ...props, title: loja.e.icloud } }),
+      !d.usaAPorDefeito && botao("Pasta por defeito", { inativo: !!porque, ao: () => void escolherPasta(loja, "porDefeito"), props: { ...props, title: d.pastaPorDefeito } }),
     ),
     porque && h("p", { classe: "mensagem", id: "porque-nao-muda", role: "status" }, icone("relogio"), h("span", {}, porque)),
     erroEm(f, "pasta"),

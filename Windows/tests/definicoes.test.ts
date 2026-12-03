@@ -213,6 +213,39 @@ describe("a pasta das aulas", () => {
     expect(app.loja.todas().length).toBe(3);
   });
 
+  it("a_do_icloud_propoe_se_no_inicio_e_muda_com_um_sim", async () => {
+    await abrir("icloud");
+    expect(texto(q(".icloud"))).toContain("As tuas aulas estão no iCloud");
+    await carregar("Usar esta pasta…");
+    expect(tituloDaFolha()).toBe("Usar esta pasta?");
+    expect(texto(folha())).toContain("iCloud~pt~danielrodrigues~Recap");
+    expect(texto(folha())).toContain("Já tem 2 aulas em 1 cadeira.");
+    expect(pedidos("mudarPasta")).toEqual([]);
+    await carregar("Usar esta pasta");
+    expect(app.loja.todas().map((c) => c.nome)).toEqual(["Física"]);
+    expect(q(".icloud")).toBeNull();
+    // De volta à de origem, por vontade própria: o Início não insiste, e nas definições continua à mão.
+    await carregar("Pasta por defeito");
+    await carregar("Usar esta pasta");
+    expect(q(".icloud")).toBeNull();
+    expect(botao("Usar a do iCloud…")).toBeTruthy();
+  });
+
+  it("dizer_que_nao_a_do_icloud_fica_lembrado", async () => {
+    await abrir("icloud");
+    await carregar("Agora não");
+    expect(q(".icloud")).toBeNull();
+    app.desmontar();
+    await abrir("icloud");
+    expect(q(".icloud")).toBeNull();
+  });
+
+  it("sem_nada_no_icloud_nao_se_fala_dele", async () => {
+    await abrir("definicoes");
+    expect(q(".icloud")).toBeNull();
+    expect(botao("Usar a do iCloud…")).toBeUndefined();
+  });
+
   it("sem_a_pasta_ainda_se_pode_escolher_outra", async () => {
     await abrir("sem-pasta");
     await carregar("Escolher outra pasta…", document);

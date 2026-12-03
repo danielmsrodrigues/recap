@@ -13,6 +13,10 @@ export interface ApiAjustes {
   modeloApagar(modelo: string): Promise<void>;
   /** Abre a janela do sistema; `null` se a pessoa desistiu, ou se escolheu a de agora. */
   escolherPasta(): Promise<PastaProposta | null>;
+  /** A pasta das aulas no iCloud Drive deste PC, se lá está e não é a de agora. */
+  pastaDoIcloud(): Promise<string | null>;
+  /** Como `escolherPasta`, mas com essa. */
+  proporPastaDoIcloud(): Promise<PastaProposta | null>;
   /** Passa para a pasta escolhida, ou para a de origem. Não move nada. */
   mudarPasta(porDefeito: boolean): Promise<void>;
   preferencias(curso: string): Promise<Preferencias>;
@@ -43,6 +47,8 @@ export function ajustesTauri(invoke: <T>(comando: string, argumentos?: Record<st
     modeloDescarregarEste: (modelo) => invoke("modelo_descarregar_este", { modelo }),
     modeloApagar: (modelo) => invoke("modelo_apagar", { modelo }),
     escolherPasta: () => invoke("escolher_pasta"),
+    pastaDoIcloud: () => invoke("pasta_do_icloud"),
+    proporPastaDoIcloud: () => invoke("propor_pasta_do_icloud"),
     mudarPasta: (porDefeito) => invoke("mudar_pasta", { porDefeito }),
     preferencias: (curso) => invoke("preferencias", { curso }),
     mudarPreferencias: (curso, pedido) => invoke("mudar_preferencias", { curso, pedido }),

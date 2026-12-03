@@ -54,6 +54,7 @@ export const CASOS = [
   { id: "fecho", nome: "A pergunta ao fechar com uma aula a meio" },
   { id: "definicoes", nome: "As definições" },
   { id: "definicoes-chave", nome: "As definições, com uma chave da API guardada" },
+  { id: "icloud", nome: "As aulas do Mac estão no iCloud Drive deste PC: o Início e as definições propõem a pasta" },
   { id: "pasta-recusada", nome: "As definições com uma aula a processar: não se muda de pasta" },
   { id: "preferencias-por-ler", nome: "As definições, com as do curso por ler" },
   { id: "editar-cadeira", nome: "Editar uma cadeira: cor, língua e glossário" },
