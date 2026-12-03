@@ -38,6 +38,8 @@ struct Cadeira: Identifiable, Hashable, Sendable {
     var aulas: [Aula]
     /// O de `meta.semestre` ou, sem ele, o deduzido das datas das aulas.
     var semestre: Semestre
+    /// Tem a guia de estudo (`programa.pdf`), para o ícone na barra lateral.
+    var temGuia = false
 
     var id: URL { pasta }
 }
@@ -166,6 +168,8 @@ struct Aula: Identifiable, Hashable, Sendable {
     var temTranscricao: Bool
     var temApontamentos: Bool
     var temSlides: Bool
+    /// Tem PDFs do professor juntados (para o ícone na lista).
+    var temPDFs = false
 
     var id: URL { pasta }
 }
