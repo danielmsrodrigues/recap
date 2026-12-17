@@ -51,6 +51,10 @@ struct SlidesView: View {
                 HStack {
                     seletor
                     Spacer()
+                    if case .pdf(let n) = origem, let pdf = pdfs.first(where: { $0.numero == n }) {
+                        BotaoDescarregar(url: pdf.url(em: pasta), nome: pdf.nome ?? pdf.titulo)
+                            .help("Guardar uma cópia deste PDF")
+                    }
                     #if os(macOS)
                     menuJuntar
                     #endif
@@ -156,14 +160,15 @@ struct SlidesView: View {
                     Button { abrir(nome) } label: { CartaoMaterial(url: Materiais.url(nome, em: pasta), nome: nome) }
                         .buttonStyle(.plain)
                         .help(nome)
-                        #if os(macOS)
                         .contextMenu {
                             Button("Abrir") { abrir(nome) }
+                            BotaoDescarregar(url: Materiais.url(nome, em: pasta), nome: nome, titulo: "Descarregar…")
+                            #if os(macOS)
                             Button("Mostrar no Finder") { NSWorkspace.shared.activateFileViewerSelecting([Materiais.url(nome, em: pasta)]) }
                             Divider()
                             Button("Remover", role: .destructive) { aoRemoverMaterial(nome) }
+                            #endif
                         }
-                        #endif
                 }
             }
             .padding(16)
