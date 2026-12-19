@@ -69,7 +69,8 @@ struct FichaCadeiraView: View {
                 #if os(macOS)
                 Menu("Guia de estudo", systemImage: "doc.text") {
                     if temPrograma {
-                        Button("Abrir a guia") { NSWorkspace.shared.open(FichaCadeira.urlPrograma(cadeira.pasta)) }
+                        // No Quick Look e não na Pré-visualização, a que o macOS pode recusar a leitura da pasta do iCloud.
+                        Button("Abrir a guia") { guiaAberta = FichaCadeira.urlPrograma(cadeira.pasta) }
                         Button("Trocar a guia…") { escolherPrograma = true }
                         Divider()
                         Button("Remover a guia", role: .destructive) { removerPrograma() }
